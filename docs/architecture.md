@@ -46,6 +46,7 @@ flowchart LR
     RULES["Rules / fallback"]
     AG["LLM agent"]
     MCP["MCP server"]
+    GUARD["Action guard<br/>validate action"]
     ACT[["actions topic"]]
     API["FastAPI"]
     UI["React dashboard"]
@@ -59,8 +60,13 @@ flowchart LR
     RT -- high risk --> AG
     AG <--> MCP
     MCP --> DB
+    MCP -- run_perception --> M1
+    MCP -- get_risk_score --> M2
     AG -- "timeout / error" --> RULES
-    AG & RULES --> ACT
+    MCP -- execute_action --> GUARD
+    GUARD -- "rejected + reason" --> MCP
+    RULES --> GUARD
+    GUARD --> ACT
     ACT -- feedback --> SIM
     DB --> API --> UI
     DB --> ETL
@@ -72,21 +78,66 @@ flowchart LR
 - **Late events:** fusion waits up to 60 s (six DAS windows) before closing a time bucket. Messages arriving later are stored for replay but not used for live decisions.
 - **Simulator ground truth** (true positions, dark or spoofing flags) is stored in a separate table and used only for evaluation.
 
-### Feedback loop
+### 3.1 Feedback loop
 
 Actions go back to the simulator. A hailed vessel complies with a probability based on its profile, a coast guard alert sends a patrol after a delay, and rerouting avoids the outage at a cost. A drag that is ignored damages the cable (channels go silent, outage cost recorded), and an action against a harmless vessel adds a false-alarm cost.
 
+### 3.2 Worked example: dark vessel dragging anchor
+
+Scenario `dark_drag.yaml`, seed 42, sim time 2023-06-19 14:02:10 UTC. Ground truth (hidden from the live system): a 190 m cargo ship with AIS switched off drags its anchor across channels 120–160.
+
 ```mermaid
 sequenceDiagram
+    autonumber
     participant S as Simulator
-    participant M as M1 + M2
+    participant B as Redpanda
+    participant I as Ingestion
+    participant M1 as M1 Perception
+    participant F as Fusion
+    participant M2 as M2 Risk
+    participant R as Router
     participant A as LLM agent
-    S->>M: DAS energy on ch 120–160, no AIS (dark vessel)
-    M->>A: contact #81, risk 0.88, no AIS match
-    A->>A: get_ais_tracks, get_maintenance_schedule
-    A->>S: coast_guard_alert (with justification)
-    S->>S: patrol arrives, vessel leaves
+    participant T as MCP server
+    participant G as Action guard
+    S->>B: das.window (idx 31412, ts 14:02:10)
+    B->>I: consume
+    Note over I: schema v1 ok · shape 247×100 · values finite<br/>event_id not seen · lag 0.4 s < 60 s watermark
+    I->>M1: validated window
+    M1-->>F: vessel_prob 0.97 · dist 180 m · ch 120–160 · anomaly 0.91
+    Note over F: no AIS track within gate (±500 m, 10 min) → contact #81, ais_match = none
+    F->>M2: contact #81 features (6 buckets)
+    M2-->>R: DARK_CONTACT 0.88 · BOTTOM_CONTACT 0.74
+    Note over R: risk 0.88 ≥ 0.7 and DAS/AIS disagree · last LLM call for #81: none → send to LLM
+    R->>A: contact #81 + scores
+    A->>T: get_ais_tracks(x=1450, radius_m=5000, since=-20 min)
+    T-->>A: 3 tracks, nearest 2.4 km, none matches
+    A->>T: get_maintenance_schedule(at=14:02)
+    T-->>A: no authorised vessel
+    A->>T: get_das_detections(contact=81, last=10 min)
+    T-->>A: 54 windows, persistent, moving 0.3 m/s
+    A->>T: run_perception(contact=81, last=6 windows)
+    T-->>A: M1 re-run: vessel_prob ≥ 0.95 in 6/6 · anomaly 0.89–0.93
+    A->>G: execute_action(reroute_traffic, contact=81)
+    Note over G: called via MCP execute_action · rejected: reroute needs risk ≥ 0.9 (has 0.88)
+    G-->>A: rejection + reason
+    A->>G: execute_action(coast_guard_alert, contact=81) + justification citing evidence ids
+    Note over G: action allowed · justification non-empty · contact not already actioned · latency 6.2 s < 10 s
+    G->>B: actions (decision #507)
+    B->>S: feedback: patrol dispatched, ETA 25 min
+    S->>S: vessel lifts anchor, leaves at 14:31 · no cable damage
 ```
+
+| Step | Component | Validation check | Recorded (table: key fields) |
+|---|---|---|---|
+| 1–3 | Ingestion | Schema, shape, finite values, dedup, watermark | `das_windows`: idx, ts, late=false (rejects → `ingest_rejections`) |
+| 4 | M1 | Model version is active | `m1_outputs`: window, prob, distance, channels, anomaly, model_version |
+| 5 | Fusion | Association gate | `contacts`: contact_id 81, ais_match=null, first_seen |
+| 6 | M2 | Enough buckets (≥ 3) | `m2_scores`: contact_id, scores per type, model_version |
+| 7 | Router | Threshold, disagreement, rate limit 1/10 min | `decisions`: route=llm |
+| 8–15 | MCP | Tool name allowed, argument schema, read-only, time window ≤ 1 h, ≤ 30 windows per `run_perception` | `agent_tool_calls`: tool, args, result summary, latency |
+| 16–17 | Action guard | Allowed action, reroute rule | `decisions`: rejected_action, reason |
+| 18–19 | Action guard | Justification, duplicate, LLM timeout | `decisions` #507: action, justification, prompt_version, models; `actions` topic |
+| 20–21 | Simulator | — | `sim_ground_truth`: outcome (strike avoided), used only for evaluation |
 
 ## 4. AI components
 
@@ -98,9 +149,9 @@ sequenceDiagram
 
 **MCP tools:** `get_das_detections`, `run_perception`, `get_ais_tracks`, `get_risk_score`, `get_maintenance_schedule`, `execute_action`. The agent has no other access to the system.
 
-**Guardrails:** only the five actions are accepted; `reroute_traffic` needs risk ≥ 0.9 and an acoustic detection; a contact goes to the LLM at most once every 10 minutes unless its risk type changes. Every prompt, tool call and decision is logged and shown in the dashboard.
+**Guardrails:** only the five actions are accepted; `reroute_traffic` needs risk ≥ 0.9 and an acoustic detection; every action needs a justification that cites evidence ids; a contact that already has an active action is rejected; a contact goes to the LLM at most once every 10 minutes unless its risk type changes. Every prompt, tool call and decision is logged and shown in the dashboard.
 
-**Routing:** low-risk contacts are logged or monitored by rules. High-risk contacts, or ones where AIS and DAS disagree, go to the LLM. If the LLM takes longer than 10 s, fails or is overloaded, a deterministic decision table decides instead. All thresholds are starting values in `config/*.yaml`, tuned on validation seeds only.
+**Routing:** contacts with risk < 0.7 are logged or monitored by rules. Contacts with risk ≥ 0.7, or ones where AIS and DAS disagree, go to the LLM. If the LLM takes longer than 10 s, fails or is overloaded, a deterministic decision table decides instead. All thresholds are starting values in `config/*.yaml`, tuned on validation seeds only.
 
 ## 5. Training and inference
 
