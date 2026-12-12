@@ -1,0 +1,21 @@
+# data (download + ETL output) and model artifacts
+/data/
+models/*/
+!models/README.md
+*.h5
+*.npy
+*.parquet
+
+# python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+.ipynb_checkpoints/
+
+# env / IDE
+.env
+.idea/
+.vscode/

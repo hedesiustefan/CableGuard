@@ -1,0 +1,3 @@
+# ui/
+
+Operator dashboard (frontend).

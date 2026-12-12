@@ -78,4 +78,3 @@ flowchart LR
 - **Model level:** M1 with day-wise 10-fold CV against the published baseline (F1, distance error); M2 by per-class precision/recall and PR-AUC on held-out scenarios.
 - **End to end:** time to alert, prevented strikes, false alarms per day, operational cost, agreement with an oracle policy.
 - **Failure, drift and high-load scenarios:** channel dropout or fiber damage, weather-driven drift on high-wind days, AIS spoofing, high load (10× replay plus a vessel burst, with LLM failure).
-
