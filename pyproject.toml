@@ -5,9 +5,12 @@ description = "AI-driven protection system for submarine telecommunication cable
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+    "alembic>=1.13",
     "h5py>=3.16.0",
     "numpy>=2.4.6",
     "pandas>=3.1.2",
+    "psycopg[binary]>=3.2",
+    "sqlalchemy>=2.0",
 ]
 
 [dependency-groups]
