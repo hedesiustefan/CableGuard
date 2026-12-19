@@ -13,6 +13,7 @@ help:
 	@echo "nuke     stop the stack and delete its volumes"
 	@echo "ps       show stack status"
 	@echo "psql     open psql in the database"
+	@echo "migrate  apply all database migrations (alembic upgrade head)"
 
 install:
 	uv sync
@@ -44,3 +45,5 @@ ps:
 
 psql:
 	docker compose exec timescaledb psql -U $${POSTGRES_USER:-cableguard} -d $${POSTGRES_DB:-cableguard}
+migrate:
+	uv run alembic upgrade head
