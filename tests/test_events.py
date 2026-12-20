@@ -22,6 +22,7 @@ from cableguard.common.events import (
 
 # 14:02:10 in UTC+2, i.e. 12:02:10 UTC (the worked example in docs/architecture.md)
 TS = datetime(2023, 6, 19, 14, 2, 10, tzinfo=timezone(timedelta(hours=2)))
+RUN = "run-0001"
 
 
 def log_energy() -> np.ndarray:
@@ -30,16 +31,19 @@ def log_energy() -> np.ndarray:
 
 
 def das(**overrides) -> DasWindowEvent:
-    return DasWindowEvent.from_array(ts=TS, das_sample_idx=31412, features=log_energy(), **overrides)
+    fields = dict(ts=TS, run_id=RUN, das_sample_idx=31412, features=log_energy())
+    return DasWindowEvent.from_array(**(fields | overrides))
 
 
 def ais(**overrides) -> AisPositionEvent:
-    fields = dict(ts=TS, mmsi=205000123, lat=51.4, lon=3.1, sog=1.5, cog=90.0, heading=92.0, nav_status=0)
+    fields = dict(ts=TS, run_id=RUN, mmsi=205000123, lat=51.4, lon=3.1, sog=1.5, cog=90.0, heading=92.0, nav_status=0)
     return AisPositionEvent(**(fields | overrides))
 
 
 def action(**overrides) -> ActionEvent:
-    fields = dict(ts=TS, decision_id=507, contact_id=81, action="coast_guard_alert", justification="no AIS, see #81")
+    fields = dict(
+        ts=TS, run_id=RUN, decision_id=507, contact_id=81, action="coast_guard_alert", justification="no AIS, see #81"
+    )
     return ActionEvent(**(fields | overrides))
 
 
@@ -89,7 +93,7 @@ def test_das_features_survive_unchanged():
 
 
 def test_das_accepts_float64_input_and_stays_under_broker_limit():
-    event = DasWindowEvent.from_array(ts=TS, das_sample_idx=0, features=log_energy().astype(np.float64))
+    event = DasWindowEvent.from_array(ts=TS, run_id=RUN, das_sample_idx=0, features=log_energy().astype(np.float64))
     assert event.features_array().dtype == np.float32
     assert len(event.to_bytes()) < 1_000_000  # Redpanda's default maximum message size is 1 MB
 
@@ -100,7 +104,7 @@ def test_ais_not_available_codes_become_none():
 
 
 def test_ais_optional_fields_may_be_missing():
-    event = AisPositionEvent(ts=TS, mmsi=205000123, lat=51.4, lon=3.1)
+    event = AisPositionEvent(ts=TS, run_id=RUN, mmsi=205000123, lat=51.4, lon=3.1)
     assert event.sog is None and event.ship_type is None
 
 
@@ -147,6 +151,8 @@ def test_rejected_keeps_unparseable_input_as_text():
         pytest.param(lambda: action(justification=""), id="empty-justification"),
         pytest.param(lambda: action(decision_id=0), id="decision-id-zero"),
         pytest.param(lambda: rejected(reason=""), id="rejected-without-reason"),
+        pytest.param(lambda: ais(run_id=""), id="empty-run-id"),
+        pytest.param(lambda: action(run_id="r" * 65), id="run-id-longer-than-db-column"),
     ],
 )
 def test_invalid_fields_are_rejected(make):
@@ -165,7 +171,7 @@ def test_invalid_fields_are_rejected(make):
 )
 def test_invalid_das_features_are_rejected(features):
     with pytest.raises((ValueError, ValidationError)):
-        DasWindowEvent.from_array(ts=TS, das_sample_idx=0, features=features)
+        DasWindowEvent.from_array(ts=TS, run_id=RUN, das_sample_idx=0, features=features)
 
 
 @pytest.mark.parametrize(
@@ -174,6 +180,8 @@ def test_invalid_das_features_are_rejected(features):
         pytest.param("das.window", lambda: as_json(das(), features=das().features[:1000]), id="das-truncated"),
         pytest.param("das.window", lambda: as_json(das(), features="%%%"), id="das-not-base64"),
         pytest.param("das.window", lambda: as_json(das(), das_sample_idx=-1), id="das-negative-index"),
+        pytest.param("das.window", lambda: as_json(das(), run_id=None), id="das-without-run-id"),
+        pytest.param("actions", lambda: as_json(action(), run_id=None), id="action-without-run-id"),
         pytest.param("ais.position", lambda: as_json(ais(), schema_version=2), id="unknown-schema-version"),
         pytest.param("ais.position", lambda: as_json(ais(), event_id="not-a-uuid"), id="bad-event-id"),
         pytest.param("ais.position", lambda: as_json(ais(), ts=None), id="missing-ts"),

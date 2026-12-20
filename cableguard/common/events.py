@@ -38,6 +38,7 @@ _FEATURE_BYTES = FEATURE_CHANNELS * FEATURE_BANDS * FEATURE_DTYPE.itemsize
 # Timestamps must carry a timezone and are stored in UTC.
 UtcDatetime = Annotated[AwareDatetime, AfterValidator(lambda v: v.astimezone(UTC))]
 Mmsi = Annotated[int, Field(ge=100_000_000, le=999_999_999)]  # 9 digits
+RunId = Annotated[str, Field(min_length=1, max_length=64)]
 
 
 def _now() -> datetime:
@@ -73,6 +74,7 @@ class DasWindowEvent(Event):
 
     TOPIC: ClassVar[str] = TOPIC_DAS_WINDOW
 
+    run_id: RunId
     das_sample_idx: int = Field(ge=0)  # row in the source HDF5 file, for traceability
     features: str  # base64 of float32 little-endian, row-major (channel, band)
 
@@ -111,6 +113,7 @@ class AisPositionEvent(Event):
 
     TOPIC: ClassVar[str] = TOPIC_AIS_POSITION
 
+    run_id: RunId
     mmsi: Mmsi
     lat: float = Field(ge=-90, le=90)
     lon: float = Field(ge=-180, le=180)
@@ -146,6 +149,7 @@ class ActionEvent(Event):
 
     TOPIC: ClassVar[str] = TOPIC_ACTIONS
 
+    run_id: RunId
     decision_id: int = Field(ge=1)
     contact_id: int = Field(ge=1)
     action: ActionName

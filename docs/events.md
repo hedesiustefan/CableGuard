@@ -22,7 +22,7 @@ Field names match the database columns (`docs/database.md`), so ingestion can co
 
 | Field | Type | Rule |
 |---|---|---|
-| `event_id` | UUID | generated per event; used to deduplicate |
+| `event_id` | UUID | unique per event. Generated if not given; a producer that retries, or that must match a database row (`actions.event_id`), passes it in. The database deduplicates by its primary keys, not by `event_id` |
 | `schema_version` | int | only `1` is accepted |
 | `ts` | timestamp | when it happened (simulation time); must have a timezone, stored in UTC |
 | `produced_at` | timestamp | when it was sent (wall clock), UTC |
@@ -31,6 +31,7 @@ Field names match the database columns (`docs/database.md`), so ingestion can co
 
 | Field | Type | Rule |
 |---|---|---|
+| `run_id` | string | 1-64 characters; the run in `scenario_runs`. Must not reveal the scenario (e.g. not `dark_drag-42`): live services see it |
 | `das_sample_idx` | int | ≥ 0; row in the source HDF5 file |
 | `features` | string | base64 of float32 little-endian, row-major `(channel, band)`; exactly 247 × 100 values (channels 59-61 removed), all finite |
 
@@ -46,6 +47,7 @@ window = event.features_array()  # back to (247, 100) float32
 
 | Field | Type | Rule |
 |---|---|---|
+| `run_id` | string | 1-64 characters; the run in `scenario_runs`. Must not reveal the scenario (e.g. not `dark_drag-42`): live services see it |
 | `mmsi` | int | 9 digits |
 | `lat`, `lon` | float | -90..90, -180..180 |
 | `sog` | float or null | knots, 0..102.2 |
@@ -61,6 +63,7 @@ AIS "not available" codes are turned into null: `sog` 102.3, `cog` 360, `heading
 
 | Field | Type | Rule |
 |---|---|---|
+| `run_id` | string | 1-64 characters; the run in `scenario_runs`. Must not reveal the scenario (e.g. not `dark_drag-42`): live services see it |
 | `decision_id`, `contact_id` | int | ≥ 1; rows in `decisions` and `contacts` |
 | `action` | string | one of `log`, `monitor`, `vhf_hail`, `coast_guard_alert`, `reroute_traffic` |
 | `justification` | string | not empty |
@@ -75,12 +78,12 @@ AIS "not available" codes are turned into null: `sog` 102.3, `cog` 360, `heading
 | `reason` | string | not empty; the validation error |
 | `source_event_id` | UUID or null | the original `event_id`, if it could be read (stored as `event_id` in `ingest_rejections`) |
 | `payload` | object or null | the original message, if it was valid JSON |
-| `raw` | string or null | otherwise the original bytes as text |
+| `raw` | string or null | otherwise the original bytes as text (not stored in `ingest_rejections`, only on the topic) |
 
-Here `ts` is when the message was rejected.
+Here `ts` is when the message was rejected. It has no `run_id`: an unreadable message has none.
 
 ## Changing a schema
-- Adding an optional field or loosening a rule: change the model and the tables above, keep `schema_version`.
-- Renaming or removing a field, or changing its meaning: raise `schema_version` to 2 and update producers and consumers in the same PR (consumers reject versions they do not know).
+- Adding an optional field or loosening a rule: change the model and the tables above, keep `schema_version`. Consumers reject unknown fields, so deploy the consumers before the producers.
+- Renaming or removing a field, or changing its meaning: raise `schema_version` to 2. Consumers must accept both versions until no version 1 messages are left on the topic, then drop version 1.
 - Keep the matching database column in step (`cableguard/common/db.py`, new migration).
 - Add a valid and an invalid example to `tests/test_events.py`.
