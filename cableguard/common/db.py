@@ -103,6 +103,20 @@ def _received_at() -> Any:
     return mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
+def _run_id(**kwargs: Any) -> Any:
+    return mapped_column(String(64), ForeignKey("scenario_runs.run_id"), nullable=False, **kwargs)
+
+
+class ScenarioRun(Base):
+    __tablename__ = "scenario_runs"
+
+    run_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    policy: Mapped[str] = mapped_column(String(50), nullable=False)
+    started_at: Mapped[datetime] = _received_at()
+    ended_at: Mapped[datetime | None] = _ts()
+    git_sha: Mapped[str | None] = mapped_column(String(40))
+
+
 # ---------------------------------------------------------------- hypertables (time series)
 
 
@@ -112,6 +126,7 @@ class DasWindow(Base):
     __tablename__ = "das_windows"
     __table_args__ = (UniqueConstraint("event_id", "ts"),)
 
+    run_id: Mapped[str] = _run_id(primary_key=True)
     ts: Mapped[datetime] = _ts(primary_key=True)
     das_sample_idx: Mapped[int] = mapped_column(Integer, primary_key=True)
     event_id: Mapped[uuid.UUID] = mapped_column(UUID, nullable=False)
@@ -129,9 +144,10 @@ class AisPosition(Base):
         CheckConstraint("lat BETWEEN -90 AND 90", name="lat_range"),
         CheckConstraint("lon BETWEEN -180 AND 180", name="lon_range"),
         CheckConstraint("sog >= 0", name="sog_positive"),
-        Index("ix_ais_positions_mmsi_ts", "mmsi", text("ts DESC")),
+        Index("ix_ais_positions_run_id_mmsi_ts", "run_id", "mmsi", text("ts DESC")),
     )
 
+    run_id: Mapped[str] = _run_id(primary_key=True)
     ts: Mapped[datetime] = _ts(primary_key=True)
     mmsi: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     event_id: Mapped[uuid.UUID] = mapped_column(UUID, nullable=False)
@@ -154,6 +170,7 @@ class M1Output(Base):
     __tablename__ = "m1_outputs"
     __table_args__ = (_prob("vessel_prob"),)
 
+    run_id: Mapped[str] = _run_id(primary_key=True)
     ts: Mapped[datetime] = _ts(primary_key=True)
     das_sample_idx: Mapped[int] = mapped_column(Integer, primary_key=True)
     vessel_prob: Mapped[float] = mapped_column(Float, nullable=False)
@@ -162,7 +179,7 @@ class M1Output(Base):
     channel_start: Mapped[int | None] = mapped_column(SmallInteger)
     channel_end: Mapped[int | None] = mapped_column(SmallInteger)
     anomaly_score: Mapped[float | None] = mapped_column(Float)
-    model_id: Mapped[int | None] = mapped_column(ForeignKey("model_registry.model_id"))
+    model_id: Mapped[int] = mapped_column(ForeignKey("model_registry.model_id"), nullable=False)
 
 
 class M2Score(Base):
@@ -209,6 +226,7 @@ class Contact(Base):
     __table_args__ = (CheckConstraint(_in("status", CONTACT_STATUSES), name="status_allowed"),)
 
     contact_id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    run_id: Mapped[str] = _run_id()
     first_seen: Mapped[datetime] = _ts(nullable=False)
     last_seen: Mapped[datetime] = _ts(nullable=False)
     matched_mmsi: Mapped[int | None] = mapped_column(BigInteger)
@@ -285,7 +303,8 @@ class Action(Base):
     __table_args__ = (CheckConstraint(_in("action", ACTIONS), name="action_allowed"),)
 
     action_id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
-    decision_id: Mapped[int] = mapped_column(ForeignKey("decisions.decision_id"), nullable=False)
+    decision_id: Mapped[int] = mapped_column(ForeignKey("decisions.decision_id"), nullable=False, unique=True)
+    event_id: Mapped[uuid.UUID] = mapped_column(UUID, nullable=False, unique=True)
     contact_id: Mapped[int] = mapped_column(ForeignKey("contacts.contact_id"), nullable=False)
     ts: Mapped[datetime] = _ts(nullable=False)
     action: Mapped[str] = mapped_column(String(30), nullable=False)
@@ -299,6 +318,7 @@ class MaintenanceSchedule(Base):
     __table_args__ = (CheckConstraint("authorized_to > authorized_from", name="window_order"),)
 
     id: Mapped[int] = mapped_column(Integer, Identity(), primary_key=True)
+    run_id: Mapped[str] = _run_id()
     mmsi: Mapped[int] = mapped_column(BigInteger, nullable=False)
     vessel_name: Mapped[str | None] = mapped_column(String(100))
     authorized_from: Mapped[datetime] = _ts(nullable=False)
@@ -324,6 +344,16 @@ class IngestRejection(Base):
 # ---------------------------------------------------------------- evaluation only
 
 
+class RunConfig(Base):
+    __tablename__ = "run_configs"
+    __table_args__ = ({"schema": EVALUATION_SCHEMA},)
+
+    run_id: Mapped[str] = mapped_column(String(64), ForeignKey("scenario_runs.run_id"), primary_key=True)
+    scenario: Mapped[str] = mapped_column(String(100), nullable=False)
+    seed: Mapped[int] = mapped_column(Integer, nullable=False)
+    config: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+
+
 class SimGroundTruth(Base):
     """What the simulator really did. Read only by evaluation, never by live services."""
 
@@ -334,9 +364,7 @@ class SimGroundTruth(Base):
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
-    run_id: Mapped[str] = mapped_column(String(64), nullable=False)
-    seed: Mapped[int] = mapped_column(Integer, nullable=False)
-    scenario: Mapped[str] = mapped_column(String(100), nullable=False)
+    run_id: Mapped[str] = _run_id()
     kind: Mapped[str] = mapped_column(String(20), nullable=False)
     mmsi: Mapped[int | None] = mapped_column(BigInteger)
     ts_start: Mapped[datetime] = _ts(nullable=False)

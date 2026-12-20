@@ -5,36 +5,51 @@ Tables are defined once as SQLAlchemy models in `cableguard/common/db.py`; Alemb
 The large DAS feature matrices are not stored here, only their metadata (they stay in Parquet, see `docs/architecture.md`).
 
 ## Layout
+- **Runs:** every simulator run gets a row in `scenario_runs` (policy, start, code version). The same scenario and seed are replayed once per policy, so rows from different runs share timestamps and window indexes: `run_id` keeps them apart. It is part of the primary key of `das_windows`, `ais_positions` and `m1_outputs`, and a column of `contacts` and `maintenance_schedule`. Tables keyed by the global `contact_id` (`m2_scores`, `decisions`, `actions`) belong to a run through their contact.
 - **Hypertables** (split into 1-day chunks by `ts`): `das_windows`, `ais_positions`, `m1_outputs`, `m2_scores`. Every primary and unique key on them must include `ts`.
-- **Ordinary tables:** `vessels`, `contacts`, `decisions`, `agent_tool_calls`, `actions`, `maintenance_schedule`, `model_registry`, `ingest_rejections`.
-- **`evaluation.sim_ground_truth`:** what the simulator really did; read only by evaluation.
+- **Ordinary tables:** `scenario_runs`, `vessels`, `contacts`, `decisions`, `agent_tool_calls`, `actions`, `maintenance_schedule`, `model_registry`, `ingest_rejections`.
+- **`evaluation` schema**, read only by evaluation: `sim_ground_truth` (what the simulator really did) and `run_configs` (scenario, seed and YAML of each run). The scenario name is hidden too: `dark_drag` would tell the agent what is happening.
+- **One action per decision:** `actions.decision_id` is unique, so the executor inserts with `ON CONFLICT (decision_id) DO NOTHING` and publishes to the `actions` topic only if the row is new. `actions.event_id` is the `event_id` of that message.
 
 ## Users
 - `cableguard` (`POSTGRES_USER`): owner, runs migrations.
-- `cableguard_app` (`APP_DB_USER`): for the live services. Reads and writes every table in `public`, including tables added by later migrations; cannot change `alembic_version` and cannot see the `evaluation` schema. Created by the first migration.
+- `cableguard_app` (`APP_DB_USER`): for the live services. Reads and writes every table in `public`, including tables added by later migrations, with these exceptions: cannot change `alembic_version`, cannot see the `evaluation` schema, and cannot update or delete `decisions`, `agent_tool_calls` or `actions` (the audit trail is append-only; only `actions.outcome` can be filled in later). Created by the first migration.
 
 Code connects with `get_engine("app")`, or `get_engine("owner")` for admin work.
 
 ## ER diagram
 
-Solid lines are foreign keys; dotted lines are links by value (`mmsi`, `ts` + `das_sample_idx`) without a foreign key.
+Solid lines are foreign keys; dotted lines are links by value (`mmsi`, `run_id` + `ts` + `das_sample_idx`) without a foreign key.
+Every table with a `run_id` also has a foreign key to `scenario_runs`; only the main ones are drawn.
 
 ```mermaid
 erDiagram
+    scenario_runs ||--o{ das_windows : "replayed in"
+    scenario_runs ||--o{ ais_positions : "generated in"
+    scenario_runs ||--o{ contacts : "seen in"
+    scenario_runs ||--|| run_configs : "configured by"
+    scenario_runs ||--o{ sim_ground_truth : "really happened in"
     contacts ||--o{ m2_scores : "scored as"
     contacts ||--o{ decisions : "decided on"
     contacts ||--o{ actions : "acted on"
     decisions ||--o{ agent_tool_calls : "made"
-    decisions ||--o{ actions : "resulted in"
+    decisions ||--o| actions : "resulted in"
     model_registry ||--o{ m1_outputs : "produced"
     model_registry ||--o{ m2_scores : "produced"
     model_registry ||--o{ decisions : "used by"
-    das_windows ||..o| m1_outputs : "ts + das_sample_idx"
+    das_windows ||..o| m1_outputs : "run_id + ts + das_sample_idx"
     vessels ||..o{ ais_positions : mmsi
     vessels ||..o{ contacts : "matched_mmsi"
     vessels ||..o{ maintenance_schedule : mmsi
 
+    scenario_runs {
+        string run_id PK
+        string policy
+        timestamptz started_at
+        string git_sha
+    }
     das_windows {
+        string run_id PK, FK
         timestamptz ts PK
         int das_sample_idx PK
         uuid event_id
@@ -42,6 +57,7 @@ erDiagram
         text parquet_path
     }
     ais_positions {
+        string run_id PK, FK
         timestamptz ts PK
         bigint mmsi PK
         uuid event_id
@@ -51,12 +67,13 @@ erDiagram
         smallint nav_status
     }
     m1_outputs {
+        string run_id PK, FK
         timestamptz ts PK
         int das_sample_idx PK
         float vessel_prob
         float distance_m
         float anomaly_score
-        int model_id FK
+        int model_id FK "NOT NULL"
     }
     m2_scores {
         timestamptz ts PK
@@ -74,6 +91,7 @@ erDiagram
     }
     contacts {
         bigint contact_id PK
+        string run_id FK
         bigint matched_mmsi "NULL = dark"
         string status
     }
@@ -93,7 +111,8 @@ erDiagram
     }
     actions {
         bigint action_id PK
-        bigint decision_id FK
+        bigint decision_id FK "UNIQUE"
+        uuid event_id "UNIQUE"
         string action
         text outcome
     }
@@ -105,6 +124,7 @@ erDiagram
     }
     maintenance_schedule {
         int id PK
+        string run_id FK
         bigint mmsi
         timestamptz authorized_from
         timestamptz authorized_to
@@ -114,9 +134,15 @@ erDiagram
         string topic
         text reason
     }
+    run_configs {
+        string run_id PK, FK
+        string scenario
+        int seed
+        jsonb config
+    }
     sim_ground_truth {
         bigint id PK
-        string run_id
+        string run_id FK
         string kind
         float cost
     }
@@ -201,7 +227,7 @@ docker compose exec timescaledb psql -U cableguard -d cableguard -c "SELECT hype
 ```
 
 ## Tests
-`tests/test_db_schema.py` builds a separate `cableguard_test` database, runs all migrations, checks the tables, hypertables, the app user's rights and a downgrade, then deletes it. It is skipped when no TimescaleDB is running (as in CI).
+`tests/test_db_schema.py` builds a separate `cableguard_test` database, runs all migrations, checks the tables, hypertables, the app user's rights, that two runs can hold the same window, that a decision gets at most one action, and a downgrade, then deletes it. Locally it is skipped when no TimescaleDB is running; CI starts a TimescaleDB service, and there a missing database fails the run instead.
 ```powershell
 docker compose up -d --wait timescaledb
 uv run pytest tests/test_db_schema.py -v

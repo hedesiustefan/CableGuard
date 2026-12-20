@@ -34,7 +34,10 @@ def _timescale_available() -> str | None:
     return None if found else "the database server has no TimescaleDB extension"
 
 
-pytestmark = pytest.mark.skipif((reason := _timescale_available()) is not None, reason=reason or "")
+_reason = _timescale_available()
+if _reason and os.getenv("CI"):
+    raise RuntimeError(f"schema tests cannot run in CI: {_reason}")
+pytestmark = pytest.mark.skipif(_reason is not None, reason=_reason or "")
 
 
 def _admin(sql: str) -> None:
@@ -95,23 +98,81 @@ def test_models_match_database(migrated):
     command.check(cfg)  # raises if a model change has no migration yet
 
 
+def _new_run(conn: sa.Connection, policy: str = "rules") -> str:
+    run_id = f"test-{uuid.uuid4().hex[:8]}"
+    conn.execute(sa.text("INSERT INTO scenario_runs (run_id, policy) VALUES (:r, :p)"), {"r": run_id, "p": policy})
+    return run_id
+
+
+def _new_decision(conn: sa.Connection, run_id: str) -> tuple[int, int]:
+    contact_id = conn.execute(
+        sa.text("INSERT INTO contacts (run_id, first_seen, last_seen) VALUES (:r, now(), now()) RETURNING contact_id"),
+        {"r": run_id},
+    ).scalar_one()
+    decision_id = conn.execute(
+        sa.text(
+            "INSERT INTO decisions (contact_id, ts, route, action) VALUES (:c, now(), 'rules', 'monitor') "
+            "RETURNING decision_id"
+        ),
+        {"c": contact_id},
+    ).scalar_one()
+    return contact_id, decision_id
+
+
+def _insert_action(conn: sa.Connection, decision_id: int, contact_id: int) -> sa.CursorResult:
+    return conn.execute(
+        sa.text(
+            "INSERT INTO actions (decision_id, contact_id, event_id, ts, action) "
+            "VALUES (:d, :c, :e, now(), 'monitor') ON CONFLICT (decision_id) DO NOTHING"
+        ),
+        {"d": decision_id, "c": contact_id, "e": uuid.uuid4()},
+    )
+
+
 def test_app_user_can_write_live_tables(migrated):
     app = get_engine("app")
     try:
         with app.begin() as conn:
-            contact_id = conn.execute(
-                sa.text("INSERT INTO contacts (first_seen, last_seen) VALUES (now(), now()) RETURNING contact_id")
-            ).scalar_one()
-            conn.execute(
-                sa.text("INSERT INTO decisions (contact_id, ts, route, action) VALUES (:c, now(), 'rules', 'monitor')"),
-                {"c": contact_id},
-            )
+            run_id = _new_run(conn)
+            contact_id, decision_id = _new_decision(conn, run_id)
             conn.execute(
                 sa.text(
-                    "INSERT INTO ais_positions (ts, mmsi, event_id, lat, lon) VALUES (now(), 205000123, :e, 51.4, 3.1)"
+                    "INSERT INTO ais_positions (run_id, ts, mmsi, event_id, lat, lon) "
+                    "VALUES (:r, now(), 205000123, :e, 51.4, 3.1)"
                 ),
-                {"e": uuid.uuid4()},
+                {"r": run_id, "e": uuid.uuid4()},
             )
+            _insert_action(conn, decision_id, contact_id)
+            conn.execute(
+                sa.text("UPDATE actions SET outcome = 'vessel complied' WHERE decision_id = :d"), {"d": decision_id}
+            )
+    finally:
+        app.dispose()
+
+
+def test_same_window_in_two_runs(migrated):
+    app = get_engine("app")
+    try:
+        with app.begin() as conn:
+            for policy in ("rules", "llm"):
+                conn.execute(
+                    sa.text(
+                        "INSERT INTO das_windows (run_id, ts, das_sample_idx, event_id) "
+                        "VALUES (:r, '2023-06-19 14:02:10+00', 31412, :e)"
+                    ),
+                    {"r": _new_run(conn, policy), "e": uuid.uuid4()},
+                )
+    finally:
+        app.dispose()
+
+
+def test_one_action_per_decision(migrated):
+    app = get_engine("app")
+    try:
+        with app.begin() as conn:
+            contact_id, decision_id = _new_decision(conn, _new_run(conn))
+            assert _insert_action(conn, decision_id, contact_id).rowcount == 1
+            assert _insert_action(conn, decision_id, contact_id).rowcount == 0
     finally:
         app.dispose()
 
@@ -120,9 +181,15 @@ def test_app_user_can_write_live_tables(migrated):
     "sql",
     [
         pytest.param(f"SELECT * FROM {EVALUATION_SCHEMA}.sim_ground_truth", id="read-ground-truth"),
+        pytest.param(f"SELECT * FROM {EVALUATION_SCHEMA}.run_configs", id="read-run-configs"),
+        pytest.param("UPDATE decisions SET justification = 'edited'", id="rewrite-decision"),
+        pytest.param("DELETE FROM agent_tool_calls", id="delete-tool-calls"),
+        pytest.param("UPDATE actions SET action = 'log'", id="rewrite-action"),
         pytest.param("UPDATE alembic_version SET version_num = 'x'", id="change-migration-state"),
         pytest.param(
-            "INSERT INTO contacts (first_seen, last_seen, status) VALUES (now(), now(), 'unknown')",
+            "WITH r AS (INSERT INTO scenario_runs (run_id, policy) VALUES ('check-status', 'rules') RETURNING run_id) "
+            "INSERT INTO contacts (run_id, first_seen, last_seen, status) "
+            "SELECT run_id, now(), now(), 'unknown' FROM r",
             id="invalid-status",
         ),
     ],
