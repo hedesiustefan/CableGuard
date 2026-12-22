@@ -99,30 +99,34 @@ def write_days(X: h5py.Dataset, index: pd.DataFrame, out_dir: Path, chunk_rows: 
         )
         sums[day] = np.zeros((3, FEATURE_BANDS), dtype=np.float64)
 
-    for i in range(0, X.shape[0], chunk_rows):
-        block = X[i : i + chunk_rows]
-        if not np.isfinite(block).all():
-            raise ETLError(f"non-finite values in X[{i}:{i + len(block)}]")
-        if (block < 0).any():
-            raise ETLError(f"negative energies in X[{i}:{i + len(block)}]")
-        alive |= (block[:, keep, :] > 0).any(axis=(0, 2))
-        log = np.log10(block[:, keep, :] + LOG_EPS).astype(np.float32)
-        for day, (start, stop) in bounds.items():
-            lo, hi = max(start, i), min(stop, i + len(block))
-            if lo >= hi:
-                continue
-            part = log[lo - i : hi - i]
-            shards[day][lo - start : hi - start] = part
-            sums[day] += [
-                np.full(FEATURE_BANDS, part.shape[0] * part.shape[1]),
-                part.sum(axis=(0, 1), dtype=np.float64),
-                np.square(part, dtype=np.float64).sum(axis=(0, 1)),
-            ]
+    try:
+        for i in range(0, X.shape[0], chunk_rows):
+            block = X[i : i + chunk_rows]
+            if not np.isfinite(block).all():
+                raise ETLError(f"non-finite values in X[{i}:{i + len(block)}]")
+            if (block < 0).any():
+                raise ETLError(f"negative energies in X[{i}:{i + len(block)}]")
+            alive |= (block[:, keep, :] > 0).any(axis=(0, 2))
+            log = np.log10(block[:, keep, :] + LOG_EPS).astype(np.float32)
+            for day, (start, stop) in bounds.items():
+                lo, hi = max(start, i), min(stop, i + len(block))
+                if lo >= hi:
+                    continue
+                part = log[lo - i : hi - i]
+                shards[day][lo - start : hi - start] = part
+                sums[day] += [
+                    np.full(FEATURE_BANDS, part.shape[0] * part.shape[1]),
+                    part.sum(axis=(0, 1), dtype=np.float64),
+                    np.square(part, dtype=np.float64).sum(axis=(0, 1)),
+                ]
 
-    if not alive.all():
-        raise ETLError(f"channels with only zero energy: {[keep[c] for c in np.flatnonzero(~alive)]}")
-    for shard in shards.values():
-        shard.flush()
+        if not alive.all():
+            raise ETLError(f"channels with only zero energy: {[keep[c] for c in np.flatnonzero(~alive)]}")
+        for shard in shards.values():
+            shard.flush()
+    finally:
+        # Close the day files even when the run fails: Windows cannot delete files that are still open.
+        shards.clear()
     return sums
 
 
