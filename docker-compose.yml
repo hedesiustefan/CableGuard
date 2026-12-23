@@ -10,7 +10,9 @@ services:
       - --smp 1
       - --memory 1G
       - --kafka-addr internal://0.0.0.0:9092,external://0.0.0.0:19092
-      - --advertise-kafka-addr internal://redpanda:9092,external://localhost:${REDPANDA_KAFKA_PORT:-19092}
+      # Advertise 127.0.0.1, not localhost: on Windows localhost resolves to IPv6 ::1 first, where the
+      # port is not published, and Kafka clients hang there instead of falling back to IPv4.
+      - --advertise-kafka-addr internal://redpanda:9092,external://127.0.0.1:${REDPANDA_KAFKA_PORT:-19092}
       - --rpc-addr redpanda:33145
       - --advertise-rpc-addr redpanda:33145
     ports:

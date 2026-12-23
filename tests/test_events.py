@@ -31,12 +31,14 @@ def log_energy() -> np.ndarray:
 
 
 def das(**overrides) -> DasWindowEvent:
-    fields = dict(ts=TS, run_id=RUN, das_sample_idx=31412, features=log_energy())
+    fields = dict(ts=TS, emit_at=TS, run_id=RUN, das_sample_idx=31412, features=log_energy())
     return DasWindowEvent.from_array(**(fields | overrides))
 
 
 def ais(**overrides) -> AisPositionEvent:
-    fields = dict(ts=TS, run_id=RUN, mmsi=205000123, lat=51.4, lon=3.1, sog=1.5, cog=90.0, heading=92.0, nav_status=0)
+    fields = dict(
+        ts=TS, emit_at=TS, run_id=RUN, mmsi=205000123, lat=51.4, lon=3.1, sog=1.5, cog=90.0, heading=92.0, nav_status=0
+    )
     return AisPositionEvent(**(fields | overrides))
 
 
@@ -73,10 +75,30 @@ def test_every_topic_has_an_event_type():
 def test_common_fields():
     first, second = ais(), ais()
     assert first.event_id != second.event_id  # generated per event
-    assert first.schema_version == 1
+    assert first.schema_version == 2
     assert first.ts == datetime(2023, 6, 19, 12, 2, 10, tzinfo=UTC)
     assert first.ts.utcoffset() == timedelta(0)  # stored in UTC
     assert first.produced_at.utcoffset() == timedelta(0)
+
+
+def test_simulator_events_carry_simulated_send_time():
+    # On time: sent the moment it happened. Late: happened at TS, sent 30 s later in simulated time.
+    assert ais().emit_at == ais().ts == TS
+    late = ais(emit_at=TS + timedelta(seconds=30))
+    assert late.ts == TS and late.emit_at == TS + timedelta(seconds=30)
+    assert parse_event("ais.position", late.to_bytes()).emit_at == late.emit_at  # survives the broker
+
+
+@pytest.mark.parametrize("make", [ais, das], ids=["ais", "das"])
+def test_an_event_cannot_be_sent_before_it_happens(make):
+    with pytest.raises(ValidationError, match="cannot be sent before it happens"):
+        make(emit_at=TS - timedelta(seconds=1))
+
+
+def test_actions_have_no_emit_at():
+    # Only the simulator's events have a simulated send time; actions are produced live by the decision layer.
+    with pytest.raises(ValidationError):
+        action(emit_at=TS)
 
 
 def test_events_are_immutable():
@@ -93,7 +115,9 @@ def test_das_features_survive_unchanged():
 
 
 def test_das_accepts_float64_input_and_stays_under_broker_limit():
-    event = DasWindowEvent.from_array(ts=TS, run_id=RUN, das_sample_idx=0, features=log_energy().astype(np.float64))
+    event = DasWindowEvent.from_array(
+        ts=TS, emit_at=TS, run_id=RUN, das_sample_idx=0, features=log_energy().astype(np.float64)
+    )
     assert event.features_array().dtype == np.float32
     assert len(event.to_bytes()) < 1_000_000  # Redpanda's default maximum message size is 1 MB
 
@@ -104,7 +128,7 @@ def test_ais_not_available_codes_become_none():
 
 
 def test_ais_optional_fields_may_be_missing():
-    event = AisPositionEvent(ts=TS, run_id=RUN, mmsi=205000123, lat=51.4, lon=3.1)
+    event = AisPositionEvent(ts=TS, emit_at=TS, run_id=RUN, mmsi=205000123, lat=51.4, lon=3.1)
     assert event.sog is None and event.ship_type is None
 
 
@@ -171,7 +195,7 @@ def test_invalid_fields_are_rejected(make):
 )
 def test_invalid_das_features_are_rejected(features):
     with pytest.raises((ValueError, ValidationError)):
-        DasWindowEvent.from_array(ts=TS, run_id=RUN, das_sample_idx=0, features=features)
+        DasWindowEvent.from_array(ts=TS, emit_at=TS, run_id=RUN, das_sample_idx=0, features=features)
 
 
 @pytest.mark.parametrize(
@@ -182,7 +206,10 @@ def test_invalid_das_features_are_rejected(features):
         pytest.param("das.window", lambda: as_json(das(), das_sample_idx=-1), id="das-negative-index"),
         pytest.param("das.window", lambda: as_json(das(), run_id=None), id="das-without-run-id"),
         pytest.param("actions", lambda: as_json(action(), run_id=None), id="action-without-run-id"),
-        pytest.param("ais.position", lambda: as_json(ais(), schema_version=2), id="unknown-schema-version"),
+        pytest.param("ais.position", lambda: as_json(ais(), schema_version=3), id="unknown-schema-version"),
+        pytest.param("ais.position", lambda: as_json(ais(), schema_version=1), id="old-v1-message-without-emit-at"),
+        pytest.param("ais.position", lambda: as_json(ais(), emit_at=None), id="ais-missing-emit-at"),
+        pytest.param("das.window", lambda: as_json(das(), emit_at=None), id="das-missing-emit-at"),
         pytest.param("ais.position", lambda: as_json(ais(), event_id="not-a-uuid"), id="bad-event-id"),
         pytest.param("ais.position", lambda: as_json(ais(), ts=None), id="missing-ts"),
         pytest.param("ais.position", lambda: as_json(das()), id="das-message-on-ais-topic"),

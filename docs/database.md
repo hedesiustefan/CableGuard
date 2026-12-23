@@ -52,6 +52,7 @@ erDiagram
         string run_id PK, FK
         timestamptz ts PK
         int das_sample_idx PK
+        timestamptz emit_at
         uuid event_id
         bool late
         text parquet_path
@@ -60,6 +61,7 @@ erDiagram
         string run_id PK, FK
         timestamptz ts PK
         bigint mmsi PK
+        timestamptz emit_at
         uuid event_id
         float lat
         float lon
@@ -206,6 +208,21 @@ Keeps Redpanda and everything else, empties only the schema:
 uv run alembic downgrade base
 uv run alembic upgrade head
 ```
+When `uv run alembic current` says `(head)` but tables are missing (e.g. `relation "scenario_runs" does not exist`),
+your database was built by an older version of a migration that was later changed on its branch: Alembic only
+compares version numbers, so `upgrade head` does nothing, and `downgrade` fails on the missing tables.
+Delete just the database volume and build it again (Redpanda and its topics are kept):
+```powershell
+docker compose stop timescaledb
+docker compose rm -f timescaledb
+docker volume rm cableguard_timescale-data
+docker compose up -d --wait timescaledb
+uv run alembic upgrade head
+```
+Migration `0002` adds the required `emit_at` column to `das_windows` and `ais_positions` with no default.
+Nothing writes to those tables yet, so it applies cleanly; if you inserted test rows by hand it fails, and
+the reset above fixes it.
+
 Deletes all Docker data, including Redpanda topics (recreate them afterwards):
 ```powershell
 docker compose down -v

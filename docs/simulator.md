@@ -1,0 +1,97 @@
+# Simulator
+
+Plays a scenario: reads the DAS windows and AIS traffic of a stretch of simulated time and sends them to Redpanda as events (`docs/events.md`), at real time or faster.
+The code is in `cableguard/simulator/`; scenarios are YAML files in `config/sim/`.
+
+## Running it
+All commands for PowerShell, from the repo root.
+
+```powershell
+# normal run: needs Redpanda and TimescaleDB (docker compose up -d --wait redpanda timescaledb console; uv run alembic upgrade head)
+uv run python -m cableguard.simulator config/sim/example.yaml
+
+# dry run: writes the events to a file, needs neither Docker service
+uv run python -m cableguard.simulator config/sim/example.yaml --dry-run out/example.jsonl
+
+# overrides
+uv run python -m cableguard.simulator config/sim/example.yaml --seed 7 --speed max --run-id try-2
+```
+
+A normal run:
+1. connects to Redpanda and starts listening on `actions`;
+2. registers the run in `scenario_runs` (live services can read it) and `evaluation.run_configs` (scenario, seed and full config; hidden from live services);
+3. sends the events, paced by the clock;
+4. sets `scenario_runs.ended_at`. A run without `ended_at` was interrupted (Ctrl+C, exit code 130) or failed.
+
+Exit codes: 0 done, 1 run error (broker unreachable, run already exists, broken source), 2 invalid config.
+`uv run` does not read `.env`; the defaults match `.env.example`. If you changed it, add `--env-file .env` after `uv run`.
+
+## Scenario files
+
+| Key | Meaning |
+|---|---|
+| `scenario` | short name (`a-z`, `0-9`, `_`); stored only in `evaluation.run_configs` |
+| `seed` | every random choice in the run comes from it |
+| `policy` | decision policy this run evaluates: `llm`, `rules`, `ais_only`, `oracle` |
+| `run_id` | optional; see below |
+| `clock.start` | first simulated instant, with timezone (dataset time, June 2023) |
+| `clock.duration_s` | simulated seconds to run |
+| `clock.speed` | `1` real time, `10` ten times faster, `max` no waiting |
+| `broker.bootstrap_servers` | optional; default `127.0.0.1:<REDPANDA_KAFKA_PORT>` (not `localhost`, see below) |
+| `das.enabled`, `ais.enabled` | event sources; they raise an error until #11 and #12 add them |
+
+Unknown keys are errors, so a typo stops the run instead of being ignored.
+
+## Reproducibility
+The same scenario file and seed always produce the same events in the same order, at any speed:
+- every random number comes from `RngStreams`: one stream per source, derived from the seed and the source's name, so changing one source never shifts another;
+- every `event_id` is computed from run id, source and sequence number (`cableguard.simulator.ids`), never random; a deliberately duplicated message keeps its id;
+- the engine sends in order of time, then source position, then each source's own order; the clock only decides *when* to send.
+
+`produced_at` (wall-clock send time) is the only field that differs between two runs; `sequence_fingerprint()` ignores it.
+`SimConfig.fingerprint()` hashes everything that decides which events are produced (not the speed, broker or an explicit run id) and is stored in `evaluation.run_configs`.
+
+The guarantee covers the simulator's output. Once the feedback loop is live, a closed-loop run is only identical if the decision side is too (an LLM usually is not).
+
+## Run ids
+Live services and the LLM agent see the run id, so it must not reveal the scenario.
+The default is an opaque hash of the config, e.g. `run-947ce65ef330`: the same file gives the same id.
+A run id can be registered only once; to run the same file again into the same database, pass `--run-id`.
+
+## Writing a source (#11, #12, #21)
+Subclass `cableguard.simulator.sources.Source`, set `name`, implement `events(ctx)` as a generator of `DasWindowEvent` / `AisPositionEvent`, and add it to `build_sources()` in `cableguard/simulator/__main__.py`.
+Every event carries `ts` (when it happened) and `emit_at` (when it is sent, simulated time). Set `emit_at = ts`, or later for a late message.
+
+Checked for you:
+- by the event schema: `emit_at >= ts` (never sent before it happened), timezones on both;
+- by the engine, which stops the run otherwise: `emit_at` never goes backwards within a source, lies within the run (the source may be endless; it is cut off at the end), and `run_id == ctx.run_id`.
+
+Your responsibility (not checked): `event_id = ctx.event_id(name, seq)`, and randomness only from `ctx.rng.get(name)`. Both keep runs reproducible.
+
+React to the feedback loop by overriding `on_action(action, ctx)`. Actions are applied between two events; each source has already prepared one event in advance, so a change shows from the one after it.
+
+## Time for consumers (ingestion, fusion, evaluation)
+Use simulated time only: lateness is `emit_at - ts`, and the run has reached the largest `emit_at` seen so far on either topic. Never use `produced_at` or the wall clock for logic: they change with `--speed` and load, and results would change with them.
+The run has ended when `scenario_runs.ended_at` is set; close the last buckets then. Details in "Simulated time" in docs/events.md.
+
+## After pulling this change: restart Redpanda, and empty old topics
+Two separate things, both PowerShell from the repo root:
+
+1. **Restart Redpanda with the new address** (only if your Redpanda was started before the `127.0.0.1` change below). Messages are kept:
+   ```powershell
+   docker compose up -d --wait --force-recreate redpanda console
+   ```
+2. **Empty the topics of old-schema messages** (after a schema change, e.g. version 1 test messages from before `emit_at`; consumers reject them). Redpanda keeps its data in the `redpanda-data` volume, so a restart does not do this. Delete the two simulator topics and create them again:
+   ```powershell
+   docker compose exec redpanda rpk topic delete das.window ais.position
+   docker compose run --rm topics
+   ```
+   The second command recreates any missing topic with the right partitions and leaves the others alone.
+
+## Connecting to Redpanda: use 127.0.0.1, not localhost
+On Windows, `localhost` resolves to IPv6 `::1` first. Docker publishes Redpanda only on `127.0.0.1`, and kafka-python hangs on `::1` until it times out instead of trying IPv4.
+So every Kafka client in this project (simulator, ingestion, tests) connects to `127.0.0.1:19092`, and `docker-compose.yml` advertises `127.0.0.1` too: after the first contact, clients reconnect to the advertised address.
+
+## Load
+Building and validating one DAS event takes about 0.3 ms, so the simulator can produce thousands per second; real time needs 0.1 per second.
+When it falls behind (high-load scenario), it never skips events: it sends the next one at once and logs the lag (`max lag` in the summary).

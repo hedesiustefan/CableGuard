@@ -130,6 +130,9 @@ class DasWindow(Base):
     ts: Mapped[datetime] = _ts(primary_key=True)
     das_sample_idx: Mapped[int] = mapped_column(Integer, primary_key=True)
     event_id: Mapped[uuid.UUID] = mapped_column(UUID, nullable=False)
+    # Simulated time the window was sent (events.SimulatedEvent.emit_at). `late` is decided in
+    # simulated time, so a replay gives the same result at any speed.
+    emit_at: Mapped[datetime] = _ts(nullable=False)
     received_at: Mapped[datetime] = _received_at()
     late: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
     parquet_path: Mapped[str | None] = mapped_column(Text)
@@ -160,6 +163,7 @@ class AisPosition(Base):
     ship_type: Mapped[str | None] = mapped_column(String(50))
     length: Mapped[float | None] = mapped_column(Float)  # metres
     beam: Mapped[float | None] = mapped_column(Float)  # metres
+    emit_at: Mapped[datetime] = _ts(nullable=False)  # simulated send time; later than ts for a late report
     received_at: Mapped[datetime] = _received_at()
     late: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
 
