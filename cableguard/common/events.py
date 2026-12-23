@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Any, ClassVar, Literal, Self
 
 import numpy as np
-from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from cableguard.common.constants import (
     AIS_COG_NOT_AVAILABLE,
@@ -31,7 +31,8 @@ from cableguard.common.constants import (
     ActionName,
 )
 
-SCHEMA_VERSION = 1
+# Version 2 added `emit_at` (simulated send time) to the simulator's events; version 1 is no longer accepted.
+SCHEMA_VERSION = 2
 FEATURE_DTYPE = np.dtype("<f4")  # float32, little-endian
 _FEATURE_BYTES = FEATURE_CHANNELS * FEATURE_BANDS * FEATURE_DTYPE.itemsize
 
@@ -53,7 +54,7 @@ class Event(BaseModel):
     TOPIC: ClassVar[str]
 
     event_id: uuid.UUID = Field(default_factory=uuid.uuid4)
-    schema_version: Literal[1] = SCHEMA_VERSION
+    schema_version: Literal[2] = SCHEMA_VERSION
     ts: UtcDatetime  # when it happened (simulation time)
     produced_at: UtcDatetime = Field(default_factory=_now)  # when it was sent (wall clock)
 
@@ -69,7 +70,27 @@ class Event(BaseModel):
         return cls.model_validate_json(data)
 
 
-class DasWindowEvent(Event):
+class SimulatedEvent(Event):
+    """An event the simulator sends (DAS windows and AIS reports): it also carries `emit_at`.
+
+    Consumers must measure lateness and close time buckets in *simulated* time, never with the wall
+    clock: the simulator can replay at 1x, 10x or as fast as possible, and only simulated time means
+    the same thing at every speed. `ts` alone is not enough, because a late message happened long
+    before it was sent; `emit_at` tells consumers when it was sent, in the same simulated time.
+    """
+
+    emit_at: UtcDatetime  # simulated time the message was sent: equal to ts, or later for a late message
+
+    @model_validator(mode="after")
+    def _not_sent_before_it_happened(self) -> Self:
+        if self.emit_at < self.ts:
+            raise ValueError(
+                f"emit_at ({self.emit_at}) is before ts ({self.ts}): a message cannot be sent before it happens"
+            )
+        return self
+
+
+class DasWindowEvent(SimulatedEvent):
     """One 10 s DAS window: 247 channels x 100 bands of log-energy, as produced by the ETL."""
 
     TOPIC: ClassVar[str] = TOPIC_DAS_WINDOW
@@ -108,7 +129,7 @@ class DasWindowEvent(Event):
         return np.frombuffer(raw, dtype=FEATURE_DTYPE).reshape(FEATURE_CHANNELS, FEATURE_BANDS).copy()
 
 
-class AisPositionEvent(Event):
+class AisPositionEvent(SimulatedEvent):
     """One AIS position report. AIS "not available" values arrive as missing (None)."""
 
     TOPIC: ClassVar[str] = TOPIC_AIS_POSITION
