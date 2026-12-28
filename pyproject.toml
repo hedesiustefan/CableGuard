@@ -23,6 +23,7 @@ dev = [
     "ruff>=0.17",
     "pre-commit>=4",
     "fsspec[http]>=2026.9.0",
+    "matplotlib>=3.11.2",
 ]
 
 [build-system]

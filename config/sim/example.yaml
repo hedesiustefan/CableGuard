@@ -12,8 +12,11 @@ clock:
   duration_s: 3600              # one simulated hour
   speed: 10                     # 1 = real time, 10 = ten times faster, max = no waiting
 
-# Set das.enabled to true after preparing the dataset with make data and make etl.
+# Enable either or both sources after preparing the dataset with make data and make etl.
 das:
   enabled: false
 ais:
-  enabled: false         # AIS generator, issue #12
+  enabled: false
+  gap_rate: 0.0          # probability of dropping a report
+  duplicate_rate: 0.0    # probability of repeating a delivered report
+  late_rate: 0.0         # probability of delaying delivery by 1–90 simulated seconds

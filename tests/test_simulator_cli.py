@@ -68,13 +68,12 @@ def test_dry_run_is_reproducible_and_seed_dependent(tmp_path, monkeypatch):
     assert {line["topic"] for line in runs["a"]} == {"ais.position"}
 
 
-def test_enabling_a_source_that_does_not_exist_yet_is_an_error(tmp_path, caplog):
+def test_ais_without_processed_data_reports_setup_step(tmp_path, caplog, monkeypatch):
+    monkeypatch.setenv("CABLEGUARD_DATA_DIR", str(tmp_path))
     config = tmp_path / "with_ais.yaml"
-    config.write_text(
-        EXAMPLE.read_text(encoding="utf-8").replace("enabled: false         # AIS", "enabled: true  # AIS")
-    )
-    assert cli.main([str(config), "--dry-run", str(tmp_path / "x.jsonl")]) == 2
-    assert "#12" in caplog.text
+    config.write_text(EXAMPLE.read_text(encoding="utf-8").replace("ais:\n  enabled: false", "ais:\n  enabled: true"))
+    assert cli.main([str(config), "--dry-run", str(tmp_path / "x.jsonl")]) == 1
+    assert "make etl" in caplog.text
 
 
 def test_invalid_config_exits_with_code_2(tmp_path):

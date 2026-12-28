@@ -64,6 +64,14 @@ class SourceSwitch(_Strict):
     enabled: bool = False
 
 
+class AisConfig(SourceSwitch):
+    """Independent probabilities per scheduled report. A dropped report has no duplicate."""
+
+    gap_rate: float = Field(default=0, ge=0, le=1)
+    duplicate_rate: float = Field(default=0, ge=0, le=1)
+    late_rate: float = Field(default=0, ge=0, le=1)
+
+
 class SimConfig(_Strict):
     """Everything that defines one simulator run."""
 
@@ -79,7 +87,7 @@ class SimConfig(_Strict):
     clock: ClockConfig
     broker: BrokerConfig = Field(default_factory=BrokerConfig)
     das: SourceSwitch = Field(default_factory=SourceSwitch)
-    ais: SourceSwitch = Field(default_factory=SourceSwitch)
+    ais: AisConfig = Field(default_factory=AisConfig)
 
     def fingerprint(self) -> str:
         """SHA-256 of everything that decides which events are produced.
