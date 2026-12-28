@@ -7,7 +7,8 @@ The large DAS feature matrices are not stored here, only their metadata (they st
 ## Layout
 - **Runs:** every simulator run gets a row in `scenario_runs` (policy, start, code version). The same scenario and seed are replayed once per policy, so rows from different runs share timestamps and window indexes: `run_id` keeps them apart. It is part of the primary key of `das_windows`, `ais_positions` and `m1_outputs`, and a column of `contacts` and `maintenance_schedule`. Tables keyed by the global `contact_id` (`m2_scores`, `decisions`, `actions`) belong to a run through their contact.
 - **Hypertables** (split into 1-day chunks by `ts`): `das_windows`, `ais_positions`, `m1_outputs`, `m2_scores`. Every primary and unique key on them must include `ts`.
-- **Ordinary tables:** `scenario_runs`, `vessels`, `contacts`, `decisions`, `agent_tool_calls`, `actions`, `maintenance_schedule`, `model_registry`, `ingest_rejections`.
+- **Ordinary tables:** `scenario_runs`, `vessels`, `contacts`, `decisions`, `agent_tool_calls`, `actions`, `maintenance_schedule`, `model_registry`, `ingested_events`, `ingest_rejections`.
+- **Ingestion:** `ingested_events` enforces one event ID across both streams and indexes the Parquet files. The hypertables also enforce their own natural keys. See [ingestion](ingestion.md).
 - **`evaluation` schema**, read only by evaluation: `sim_ground_truth` (what the simulator really did) and `run_configs` (scenario, seed and YAML of each run). The scenario name is hidden too: `dark_drag` would tell the agent what is happening.
 - **One action per decision:** `actions.decision_id` is unique, so the executor inserts with `ON CONFLICT (decision_id) DO NOTHING` and publishes to the `actions` topic only if the row is new. `actions.event_id` is the `event_id` of that message.
 
@@ -56,6 +57,7 @@ erDiagram
         uuid event_id
         bool late
         text parquet_path
+        int parquet_row
     }
     ais_positions {
         string run_id PK, FK
@@ -133,6 +135,7 @@ erDiagram
     }
     ingest_rejections {
         bigint id PK
+        uuid rejection_id "UNIQUE"
         string topic
         text reason
     }

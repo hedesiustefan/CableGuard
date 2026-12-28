@@ -40,7 +40,7 @@ pytestmark = pytest.mark.skipif(
 
 
 def test_events_arrive_on_their_topic_in_order():
-    from kafka import KafkaConsumer
+    from kafka import KafkaConsumer, TopicPartition
 
     run_id = f"test-{uuid.uuid4().hex[:8]}"  # unique, so events of earlier test runs are ignored
     sent = [
@@ -54,16 +54,22 @@ def test_events_arrive_on_their_topic_in_order():
         )
         for i in range(5)
     ]
-    sink = KafkaSink(BROKER)
-    for event in sent:
-        sink.send(event)
-    sink.flush()
-    sink.close()
-
-    consumer = KafkaConsumer(TOPIC_AIS_POSITION, bootstrap_servers=BROKER, group_id=None, auto_offset_reset="earliest")
+    consumer = KafkaConsumer(bootstrap_servers=BROKER, group_id=None)
     received: list[AisPositionEvent] = []
     deadline = time.monotonic() + 20
     try:
+        # Older ingestion tests deliberately publish invalid records to the same topic.
+        partitions = [TopicPartition(TOPIC_AIS_POSITION, p) for p in consumer.partitions_for_topic(TOPIC_AIS_POSITION)]
+        consumer.assign(partitions)
+        for partition, offset in consumer.end_offsets(partitions).items():
+            consumer.seek(partition, offset)
+        sink = KafkaSink(BROKER)
+        try:
+            for event in sent:
+                sink.send(event)
+            sink.flush()
+        finally:
+            sink.close()
         while len(received) < len(sent) and time.monotonic() < deadline:
             for records in consumer.poll(timeout_ms=500).values():
                 for record in records:

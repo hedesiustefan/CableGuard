@@ -22,7 +22,7 @@ Field names match the database columns (`docs/database.md`), so ingestion can co
 
 | Field | Type | Rule |
 |---|---|---|
-| `event_id` | UUID | unique per event. Generated if not given; a producer that retries, or that must match a database row (`actions.event_id`), passes it in. The database deduplicates by its primary keys, not by `event_id` |
+| `event_id` | UUID | unique per event. Producers generate it when constructing an event and reuse it for retries. Ingestion requires it on the wire and deduplicates it across both input topics. |
 | `schema_version` | int | only `2` is accepted (version 2 added `emit_at`, see the history below) |
 | `ts` | timestamp | when it happened (simulation time); must have a timezone, stored in UTC |
 | `produced_at` | timestamp | when it was sent (wall clock), UTC |
@@ -98,6 +98,9 @@ AIS "not available" codes are turned into null: `sog` 102.3, `cog` 360, `heading
 | `raw` | string or null | otherwise the original bytes as text (not stored in `ingest_rejections`, only on the topic) |
 
 Here `ts` is when the message was rejected. It has no `run_id`: an unreadable message has none.
+The rejection's own `event_id` is derived from the source topic, partition and offset and
+stored as `ingest_rejections.rejection_id`. A retry can publish the same ID again.
+See the [ingestion guide](ingestion.md) for storage and retry behavior.
 
 ## Changing a schema
 - Adding an optional field or loosening a rule: change the model and the tables above, keep `schema_version`. Consumers reject unknown fields, so deploy the consumers before the producers.

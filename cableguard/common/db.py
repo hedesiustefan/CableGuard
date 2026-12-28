@@ -119,6 +119,19 @@ class ScenarioRun(Base):
     git_sha: Mapped[str | None] = mapped_column(String(40))
 
 
+class IngestedEvent(Base):
+    """Global event identity and archive locator across both input hypertables."""
+
+    __tablename__ = "ingested_events"
+
+    event_id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True)
+    topic: Mapped[str] = mapped_column(String(64), nullable=False)
+    run_id: Mapped[str] = _run_id()
+    ts: Mapped[datetime] = _ts(nullable=False)
+    parquet_path: Mapped[str | None] = mapped_column(Text)
+    parquet_row: Mapped[int | None] = mapped_column(Integer)
+
+
 # ---------------------------------------------------------------- hypertables (time series)
 
 
@@ -138,6 +151,7 @@ class DasWindow(Base):
     received_at: Mapped[datetime] = _received_at()
     late: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
     parquet_path: Mapped[str | None] = mapped_column(Text)
+    parquet_row: Mapped[int | None] = mapped_column(Integer)
 
 
 class AisPosition(Base):
@@ -345,6 +359,7 @@ class IngestRejection(Base):
     __tablename__ = "ingest_rejections"
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    rejection_id: Mapped[uuid.UUID | None] = mapped_column(UUID, unique=True)
     received_at: Mapped[datetime] = _received_at()
     topic: Mapped[str] = mapped_column(String(64), nullable=False)
     event_id: Mapped[uuid.UUID | None] = mapped_column(UUID)
