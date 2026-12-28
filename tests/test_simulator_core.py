@@ -39,7 +39,7 @@ def test_valid_config_loads(tmp_path):
     cfg = load_config(write(tmp_path, VALID_YAML))
     assert cfg.scenario == "dark_drag" and cfg.seed == 42 and cfg.policy == "llm"
     assert cfg.clock.start == START and cfg.clock.duration_s == 3600 and cfg.clock.speed == 10
-    assert not cfg.das.enabled and not cfg.ais.enabled  # sources are off until #11 / #12 exist
+    assert not cfg.das.enabled and not cfg.ais.enabled
 
 
 def test_overrides_replace_values_and_are_validated(tmp_path):

@@ -38,9 +38,21 @@ Exit codes: 0 done, 1 run error (broker unreachable, run already exists, broken 
 | `clock.duration_s` | simulated seconds to run |
 | `clock.speed` | `1` real time, `10` ten times faster, `max` no waiting |
 | `broker.bootstrap_servers` | optional; default `127.0.0.1:<REDPANDA_KAFKA_PORT>` (not `localhost`, see below) |
-| `das.enabled`, `ais.enabled` | event sources; they raise an error until #11 and #12 add them |
+| `das.enabled` | replay recorded acoustic windows from the processed dataset |
+| `ais.enabled` | planned AIS generator (#12); enabling it currently raises a configuration error |
 
 Unknown keys are errors, so a typo stops the run instead of being ignored.
+
+## DAS replay
+
+Prepare the dataset with `make data`, `make etl` and `make etl-verify` (see [dataset.md](dataset.md)).
+Set `das.enabled: true` in your scenario. The simulator reads `windows.parquet` and memory-maps
+each day's `X.npy` as needed. It sends one `das.window` for each recorded timestamp from
+`clock.start` inclusive to `clock.start + clock.duration_s` exclusive.
+
+Both `ts` and `emit_at` use the recorded time. A complete hour has 360 events. If the reading
+at 20 seconds is missing, the events at 0, 10 and 30 seconds keep those times, with no event
+at 20 seconds. A malformed matrix stops the run with the sample index in the error message.
 
 ## Reproducibility
 The same scenario file and seed always produce the same events in the same order, at any speed:

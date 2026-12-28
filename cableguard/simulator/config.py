@@ -59,8 +59,7 @@ class BrokerConfig(_Strict):
 
 
 class SourceSwitch(_Strict):
-    """On/off switch for one event source. Issues #11 (DAS replayer) and #12 (AIS generator)
-    replace these with their own config models that add the source's settings."""
+    """On/off switch for one event source."""
 
     enabled: bool = False
 
