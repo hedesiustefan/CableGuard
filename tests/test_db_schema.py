@@ -9,43 +9,14 @@ and are skipped when no TimescaleDB is reachable (e.g. in CI). Run them with the
 
 from __future__ import annotations
 
-import os
 import uuid
-from collections.abc import Iterator
 
 import pytest
 import sqlalchemy as sa
 from alembic import command
-from alembic.config import Config
-from sqlalchemy.exc import DBAPIError, OperationalError
+from sqlalchemy.exc import DBAPIError
 
 from cableguard.common.db import EVALUATION_SCHEMA, HYPERTABLES, Base, get_engine
-
-TEST_DB = os.getenv("POSTGRES_DB", "cableguard") + "_test"
-
-
-def _timescale_available() -> str | None:
-    """Return a reason to skip, or None if a TimescaleDB server is reachable."""
-    try:
-        with get_engine("owner", connect_args={"connect_timeout": 2}).connect() as conn:
-            found = conn.execute(sa.text("SELECT 1 FROM pg_available_extensions WHERE name = 'timescaledb'")).scalar()
-    except OperationalError:
-        return "no database reachable (start it with: docker compose up -d --wait timescaledb)"
-    return None if found else "the database server has no TimescaleDB extension"
-
-
-_reason = _timescale_available()
-if _reason and os.getenv("CI"):
-    raise RuntimeError(f"schema tests cannot run in CI: {_reason}")
-pytestmark = pytest.mark.skipif(_reason is not None, reason=_reason or "")
-
-
-def _admin(sql: str) -> None:
-    """Run CREATE/DROP DATABASE, which cannot run inside a transaction."""
-    engine = get_engine("owner", isolation_level="AUTOCOMMIT")
-    with engine.connect() as conn:
-        conn.execute(sa.text(sql))
-    engine.dispose()
 
 
 def _tables(engine: sa.Engine) -> set[str]:
@@ -58,27 +29,6 @@ def _tables(engine: sa.Engine) -> set[str]:
             {"schema": EVALUATION_SCHEMA},
         )
         return {name if schema == "public" else f"{schema}.{name}" for schema, name in rows}
-
-
-@pytest.fixture(scope="module")
-def migrated() -> Iterator[tuple[Config, sa.Engine]]:
-    """A fresh test database, upgraded to the latest migration; dropped again afterwards."""
-    _admin(f"DROP DATABASE IF EXISTS {TEST_DB} WITH (FORCE)")
-    _admin(f"CREATE DATABASE {TEST_DB}")
-    previous = os.environ.get("POSTGRES_DB")
-    os.environ["POSTGRES_DB"] = TEST_DB  # every engine and Alembic now use the test database
-    engine = get_engine("owner")
-    try:
-        cfg = Config("alembic.ini")
-        command.upgrade(cfg, "head")
-        yield cfg, engine
-    finally:
-        engine.dispose()
-        if previous is None:
-            del os.environ["POSTGRES_DB"]
-        else:
-            os.environ["POSTGRES_DB"] = previous
-        _admin(f"DROP DATABASE IF EXISTS {TEST_DB} WITH (FORCE)")
 
 
 def test_all_model_tables_exist(migrated):
@@ -201,6 +151,41 @@ def test_app_user_is_restricted(migrated, sql):
             conn.execute(sa.text(sql))
     finally:
         app.dispose()
+
+
+def test_ingestion_migration_backfills_ids_and_detects_conflicts(migrated):
+    cfg, engine = migrated
+    command.downgrade(cfg, "0002")
+    event_id = uuid.uuid4()
+    with engine.begin() as conn:
+        run_id = _new_run(conn)
+        conn.execute(
+            sa.text(
+                "INSERT INTO das_windows (run_id, ts, emit_at, das_sample_idx, event_id, parquet_path) "
+                "VALUES (:r, now(), now(), 42, :e, 'legacy.parquet')"
+            ),
+            {"r": run_id, "e": event_id},
+        )
+        conn.execute(
+            sa.text(
+                "INSERT INTO ais_positions (run_id, ts, emit_at, mmsi, lat, lon, event_id) "
+                "VALUES (:r, now(), now(), 205000123, 51.4, 3.1, :e)"
+            ),
+            {"r": run_id, "e": event_id},
+        )
+    with pytest.raises(DBAPIError, match="Duplicate historical event IDs"):
+        command.upgrade(cfg, "head")
+    with engine.begin() as conn:
+        conn.execute(
+            sa.text("UPDATE ais_positions SET event_id = :e WHERE run_id = :r"), {"r": run_id, "e": uuid.uuid4()}
+        )
+    command.upgrade(cfg, "head")
+    with engine.connect() as conn:
+        rows = conn.execute(
+            sa.text("SELECT topic, parquet_path, parquet_row FROM ingested_events WHERE run_id = :r ORDER BY topic"),
+            {"r": run_id},
+        ).all()
+    assert rows == [("ais.position", None, None), ("das.window", "legacy.parquet", None)]
 
 
 def test_downgrade_and_upgrade_again(migrated):
