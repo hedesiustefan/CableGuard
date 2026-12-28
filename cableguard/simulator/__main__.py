@@ -21,6 +21,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from cableguard.simulator.actions import ActionFilter, ActionInbox, ActionListener
 from cableguard.simulator.clock import SimClock
 from cableguard.simulator.config import ConfigError, SimConfig, load_config
+from cableguard.simulator.das import DasReplayer
 from cableguard.simulator.engine import SourceError, run_sources
 from cableguard.simulator.runs import RunExistsError, finish_run, register_run
 from cableguard.simulator.sinks import JsonlSink, KafkaSink, Sink, SinkError
@@ -28,16 +29,14 @@ from cableguard.simulator.sources import RunContext, Source
 
 log = logging.getLogger("cableguard.simulator")
 
-# Which issue adds each source. Until then, enabling it in a config is an error, not a silent no-op.
-PLANNED_SOURCES = {"das": "#11 (DAS replayer)", "ais": "#12 (AIS generator)"}
-
 
 def build_sources(config: SimConfig) -> list[Source]:
     """The sources enabled in the config, in a fixed order (the order breaks ties between equal times)."""
     sources: list[Source] = []
-    for name, issue in PLANNED_SOURCES.items():
-        if getattr(config, name).enabled:
-            raise ConfigError(f"source '{name}' is enabled, but it is not implemented yet: it comes with issue {issue}")
+    if config.das.enabled:
+        sources.append(DasReplayer())
+    if config.ais.enabled:
+        raise ConfigError("source 'ais' is enabled, but the AIS generator is not implemented yet (issue #12)")
     return sources
 
 

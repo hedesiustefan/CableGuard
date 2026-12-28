@@ -12,8 +12,8 @@ clock:
   duration_s: 3600              # one simulated hour
   speed: 10                     # 1 = real time, 10 = ten times faster, max = no waiting
 
-# Event sources. They are switched off until their issues are merged:
+# Set das.enabled to true after preparing the dataset with make data and make etl.
 das:
-  enabled: false         # DAS replayer, issue #11
+  enabled: false
 ais:
   enabled: false         # AIS generator, issue #12

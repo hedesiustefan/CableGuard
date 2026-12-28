@@ -69,12 +69,12 @@ def test_dry_run_is_reproducible_and_seed_dependent(tmp_path, monkeypatch):
 
 
 def test_enabling_a_source_that_does_not_exist_yet_is_an_error(tmp_path, caplog):
-    config = tmp_path / "with_das.yaml"
+    config = tmp_path / "with_ais.yaml"
     config.write_text(
-        EXAMPLE.read_text(encoding="utf-8").replace("enabled: false         # DAS", "enabled: true  # DAS")
+        EXAMPLE.read_text(encoding="utf-8").replace("enabled: false         # AIS", "enabled: true  # AIS")
     )
     assert cli.main([str(config), "--dry-run", str(tmp_path / "x.jsonl")]) == 2
-    assert "#11" in caplog.text
+    assert "#12" in caplog.text
 
 
 def test_invalid_config_exits_with_code_2(tmp_path):
