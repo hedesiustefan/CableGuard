@@ -18,8 +18,9 @@ import subprocess
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 
-from cableguard.common.db import RunConfig, ScenarioRun
+from cableguard.common.db import MaintenanceSchedule, RunConfig, ScenarioRun
 from cableguard.simulator.config import SimConfig
+from cableguard.simulator.maintenance import generate_schedule
 
 
 class RunExistsError(RuntimeError):
@@ -36,30 +37,32 @@ def git_commit() -> str | None:
 
 
 def register_run(config: SimConfig, engine: sa.Engine) -> str:
-    """Create the run's rows in scenario_runs and evaluation.run_configs. Returns the run id.
+    """Register the run, its hidden config and its public maintenance schedule atomically.
 
-    Both rows are written in one transaction: either both exist afterwards or neither does.
     If the run id already exists, nothing is written and RunExistsError explains what to do.
     The insert itself detects the duplicate (primary key), so two simulators started at the same
     moment with the same id cannot both succeed.
     """
     run_id = config.effective_run_id()
-    try:
-        with engine.begin() as conn:
+    with engine.begin() as conn:
+        try:
             conn.execute(sa.insert(ScenarioRun).values(run_id=run_id, policy=config.policy, git_sha=git_commit()))
-            conn.execute(
-                sa.insert(RunConfig).values(
-                    run_id=run_id,
-                    scenario=config.scenario,
-                    seed=config.seed,
-                    config={"fingerprint": config.fingerprint(), **config.model_dump(mode="json")},
-                )
+        except IntegrityError as e:
+            raise RunExistsError(
+                f"run {run_id!r} is already in the database. The same config and seed always give the same "
+                "run id; to run it again, pass another id with --run-id (e.g. --run-id try-2)."
+            ) from e
+        conn.execute(
+            sa.insert(RunConfig).values(
+                run_id=run_id,
+                scenario=config.scenario,
+                seed=config.seed,
+                config={"fingerprint": config.fingerprint(), **config.model_dump(mode="json")},
             )
-    except IntegrityError as e:
-        raise RunExistsError(
-            f"run {run_id!r} is already in the database. The same config and seed always give the same "
-            "run id; to run it again, pass another id with --run-id (e.g. --run-id try-2)."
-        ) from e
+        )
+        schedule = generate_schedule(config)
+        if schedule:
+            conn.execute(sa.insert(MaintenanceSchedule).values(run_id=run_id), schedule)
     return run_id
 
 
