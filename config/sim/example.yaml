@@ -1,0 +1,19 @@
+# Example simulator scenario. Copy it for a new scenario; every key is explained in docs/simulator.md.
+# Run it:       uv run python -m cableguard.simulator config/sim/example.yaml
+# Dry run:      uv run python -m cableguard.simulator config/sim/example.yaml --dry-run out/example.jsonl
+
+scenario: example        # short name; stored only in evaluation.run_configs, never shown to live services
+seed: 42                 # every random choice in the run comes from this number
+policy: rules            # decision policy evaluated in this run: llm, rules, ais_only or oracle
+# run_id: try-2          # optional; leave out for an opaque id derived from this file
+
+clock:
+  start: 2023-06-19T14:00:00Z   # simulated start, in dataset time (UTC)
+  duration_s: 3600              # one simulated hour
+  speed: 10                     # 1 = real time, 10 = ten times faster, max = no waiting
+
+# Event sources. They are switched off until their issues are merged:
+das:
+  enabled: false         # DAS replayer, issue #11
+ais:
+  enabled: false         # AIS generator, issue #12

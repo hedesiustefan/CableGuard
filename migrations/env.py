@@ -9,7 +9,9 @@ from cableguard.common.db import EVALUATION_SCHEMA, Base, database_url
 
 config = context.config
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # disable_existing_loggers=False: by default fileConfig switches off every logger that already exists,
+    # which silences the application's own logs whenever migrations run inside the same program (e.g. tests).
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = Base.metadata
 

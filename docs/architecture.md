@@ -75,7 +75,7 @@ flowchart LR
 **Main choices**
 - **Redpanda** uses the Kafka API but runs as one container, which is enough for a laptop setup.
 - **TimescaleDB** stores both time series and the relational data (decisions, vessels, schedule) in one PostgreSQL database. Raw events and the large DAS tensors go to Parquet.
-- **Late events:** fusion waits up to 60 s (six DAS windows) before closing a time bucket. Messages arriving later are stored for replay but not used for live decisions.
+- **Late events:** fusion waits up to 60 s (six DAS windows) before closing a time bucket. Messages arriving later are stored for replay but not used for live decisions. All of this is measured in **simulated time**, never wall-clock time: a message's lateness is `emit_at − ts`, and the run has reached the largest `emit_at` seen so far. A run's last buckets close when `scenario_runs.ended_at` is set. This keeps results identical at any replay speed (see "Simulated time" in docs/events.md).
 - **Simulator ground truth** (true positions, dark or spoofing flags) is stored in a separate table and used only for evaluation.
 
 ### 3.1 Feedback loop
@@ -101,7 +101,7 @@ sequenceDiagram
     participant G as Action guard
     S->>B: das.window (idx 31412, ts 14:02:10)
     B->>I: consume
-    Note over I: schema v1 ok · shape 247×100 · values finite<br/>event_id not seen · lag 0.4 s < 60 s watermark
+    Note over I: schema v2 ok · shape 247×100 · values finite<br/>event_id not seen · emit_at − ts = 0 s < 60 s watermark
     I->>M1: validated window
     M1-->>F: vessel_prob 0.97 · dist 180 m · ch 120–160 · anomaly 0.91
     Note over F: no AIS track within gate (±500 m, 10 min) → contact #81, ais_match = none

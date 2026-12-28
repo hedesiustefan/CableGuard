@@ -137,8 +137,8 @@ def test_app_user_can_write_live_tables(migrated):
             contact_id, decision_id = _new_decision(conn, run_id)
             conn.execute(
                 sa.text(
-                    "INSERT INTO ais_positions (run_id, ts, mmsi, event_id, lat, lon) "
-                    "VALUES (:r, now(), 205000123, :e, 51.4, 3.1)"
+                    "INSERT INTO ais_positions (run_id, ts, emit_at, mmsi, event_id, lat, lon) "
+                    "VALUES (:r, now(), now(), 205000123, :e, 51.4, 3.1)"
                 ),
                 {"r": run_id, "e": uuid.uuid4()},
             )
@@ -157,8 +157,8 @@ def test_same_window_in_two_runs(migrated):
             for policy in ("rules", "llm"):
                 conn.execute(
                     sa.text(
-                        "INSERT INTO das_windows (run_id, ts, das_sample_idx, event_id) "
-                        "VALUES (:r, '2023-06-19 14:02:10+00', 31412, :e)"
+                        "INSERT INTO das_windows (run_id, ts, emit_at, das_sample_idx, event_id) "
+                        "VALUES (:r, '2023-06-19 14:02:10+00', '2023-06-19 14:02:10+00', 31412, :e)"
                     ),
                     {"r": _new_run(conn, policy), "e": uuid.uuid4()},
                 )
