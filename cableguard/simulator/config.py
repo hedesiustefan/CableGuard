@@ -12,10 +12,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
 import yaml
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+
+from cableguard.common.events import Mmsi
+from cableguard.simulator.geometry import CABLE_LENGTH_M
 
 # The decision policies compared in the end-to-end evaluation (docs/architecture.md, section 6).
 Policy = Literal["llm", "rules", "ais_only", "oracle"]
@@ -72,6 +75,29 @@ class AisConfig(SourceSwitch):
     late_rate: float = Field(default=0, ge=0, le=1)
 
 
+class MaintenanceVessel(_Strict):
+    """One authorization for a named or anonymous vessel during the simulated run."""
+
+    mmsi: Mmsi
+    duration_s: int = Field(strict=True, gt=0)
+    vessel_name: str | None = Field(default=None, max_length=100)
+    purpose: str | None = Field(default=None, max_length=100)
+    x_from_m: float | None = Field(default=None, ge=0, le=CABLE_LENGTH_M)
+    x_to_m: float | None = Field(default=None, ge=0, le=CABLE_LENGTH_M)
+
+    @model_validator(mode="after")
+    def check_work_area(self) -> Self:
+        if (self.x_from_m is None) != (self.x_to_m is None):
+            raise ValueError("specify both x_from_m and x_to_m or omit both")
+        if self.x_from_m is not None and self.x_to_m is not None and self.x_from_m >= self.x_to_m:
+            raise ValueError("x_from_m must be less than x_to_m")
+        return self
+
+
+class MaintenanceConfig(_Strict):
+    vessels: tuple[MaintenanceVessel, ...] = ()
+
+
 class SimConfig(_Strict):
     """Everything that defines one simulator run."""
 
@@ -88,15 +114,30 @@ class SimConfig(_Strict):
     broker: BrokerConfig = Field(default_factory=BrokerConfig)
     das: SourceSwitch = Field(default_factory=SourceSwitch)
     ais: AisConfig = Field(default_factory=AisConfig)
+    maintenance: MaintenanceConfig = Field(default_factory=MaintenanceConfig)
+
+    @model_validator(mode="after")
+    def check_maintenance(self) -> Self:
+        seen = set()
+        for vessel in self.maintenance.vessels:
+            if vessel.mmsi in seen:
+                raise ValueError(f"duplicate maintenance MMSI {vessel.mmsi}")
+            seen.add(vessel.mmsi)
+            if vessel.duration_s > self.clock.duration_s:
+                raise ValueError(f"maintenance duration_s for {vessel.mmsi} exceeds clock.duration_s")
+        return self
 
     def fingerprint(self) -> str:
-        """SHA-256 of everything that decides which events are produced.
+        """SHA-256 of everything that determines the events and maintenance schedule.
 
         Two configs with the same fingerprint produce the same event sequence. Speed, broker address
         and the explicit run_id are excluded: they change when or where events go, or what the run
         is called, not which events there are.
         """
         data = self.model_dump(mode="json", exclude={"broker": True, "run_id": True, "clock": {"speed"}})
+        if not self.maintenance.vessels:
+            # Preserve run IDs for scenarios created before maintenance was introduced.
+            del data["maintenance"]
         canonical = json.dumps(data, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(canonical.encode()).hexdigest()
 

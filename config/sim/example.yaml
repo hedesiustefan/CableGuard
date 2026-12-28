@@ -20,3 +20,13 @@ ais:
   gap_rate: 0.0          # probability of dropping a report
   duplicate_rate: 0.0    # probability of repeating a delivered report
   late_rate: 0.0         # probability of delaying delivery by 1–90 simulated seconds
+
+# Uncomment to schedule one inspection during the run.
+# maintenance:
+#   vessels:
+#     - mmsi: 205800001
+#       duration_s: 600
+#       vessel_name: Cable Surveyor
+#       purpose: Inspection
+#       x_from_m: 100
+#       x_to_m: 800

@@ -16,6 +16,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    ColumnElement,
     DateTime,
     Float,
     ForeignKey,
@@ -27,6 +28,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    and_,
     create_engine,
     func,
     text,
@@ -330,6 +332,11 @@ class MaintenanceSchedule(Base):
     x_from_m: Mapped[float | None] = mapped_column(Float)  # along-cable range of the work area
     x_to_m: Mapped[float | None] = mapped_column(Float)
     purpose: Mapped[str | None] = mapped_column(String(100))
+
+    @classmethod
+    def active_at(cls, run_id: str, ts: datetime) -> ColumnElement[bool]:
+        """Match authorizations in this run at a simulated instant, excluding the end time."""
+        return and_(cls.run_id == run_id, cls.authorized_from <= ts, ts < cls.authorized_to)
 
 
 class IngestRejection(Base):

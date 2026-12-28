@@ -15,7 +15,7 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy.exc import DBAPIError, OperationalError
 
-from cableguard.common.db import get_engine
+from cableguard.common.db import MaintenanceSchedule, get_engine
 from cableguard.simulator.config import SimConfig
 from cableguard.simulator.runs import RunExistsError, finish_run, register_run
 
@@ -112,3 +112,62 @@ def test_live_services_see_the_run_but_not_its_scenario(owner):
             conn.execute(sa.text("SELECT scenario FROM evaluation.run_configs"))
     finally:
         app.dispose()
+
+
+def test_schedule_is_visible_and_scoped_to_the_run(owner):
+    vessel = {
+        "mmsi": 205800001,
+        "duration_s": 30,
+        "vessel_name": "Cable Surveyor",
+        "purpose": "Inspection",
+        "x_from_m": 100,
+        "x_to_m": 800,
+    }
+    maintenance = {"vessels": [vessel, {"mmsi": 205800002, "duration_s": 60}]}
+    cfg = config(run_id="schedule-1", maintenance=maintenance)
+    register_run(cfg, owner)
+    register_run(config(run_id="schedule-2", maintenance=maintenance, policy="rules"), owner)
+    register_run(config(run_id="schedule-empty"), owner)
+    with pytest.raises(RunExistsError):
+        register_run(config(run_id="schedule-1", seed=7, maintenance=maintenance), owner)
+    finish_run("schedule-1", owner)
+
+    table = MaintenanceSchedule.__table__
+    app = get_engine("app")
+    try:
+        with app.connect() as conn:
+            query = sa.select(table).order_by(table.c.mmsi)
+            rows = conn.execute(query.where(table.c.run_id == "schedule-1")).mappings().all()
+            assert len(rows) == 2
+            first = rows[0]
+            assert all(first[key] == value for key, value in vessel.items() if key != "duration_s")
+            assert (first["authorized_to"] - first["authorized_from"]).total_seconds() == 30
+            assert rows[1]["x_from_m"] is None and rows[1]["x_to_m"] is None
+            for timestamp, expected in [(first["authorized_from"], True), (first["authorized_to"], False)]:
+                active = sa.select(table.c.mmsi).where(MaintenanceSchedule.active_at("schedule-1", timestamp))
+                assert (vessel["mmsi"] in conn.scalars(active).all()) is expected
+            second = conn.execute(query.where(table.c.run_id == "schedule-2")).mappings().all()
+            assert [(r["mmsi"], r["authorized_from"], r["authorized_to"]) for r in rows] == [
+                (r["mmsi"], r["authorized_from"], r["authorized_to"]) for r in second
+            ]
+            assert conn.execute(query.where(table.c.run_id == "schedule-empty")).all() == []
+    finally:
+        app.dispose()
+
+
+def test_failed_schedule_insert_rolls_back_run_and_config(owner):
+    cfg = config(run_id="schedule-fail", maintenance={"vessels": [{"mmsi": 205800001, "duration_s": 30}]})
+
+    def fail_insert(conn, cursor, statement, parameters, context, executemany):
+        if statement.startswith("INSERT INTO maintenance_schedule"):
+            raise RuntimeError("schedule insert failed")
+
+    sa.event.listen(owner, "before_cursor_execute", fail_insert)
+    try:
+        with pytest.raises(RuntimeError, match="schedule insert failed"):
+            register_run(cfg, owner)
+    finally:
+        sa.event.remove(owner, "before_cursor_execute", fail_insert)
+    with owner.connect() as conn:
+        for table in ("scenario_runs", "evaluation.run_configs", "maintenance_schedule"):
+            assert conn.scalar(sa.text(f"SELECT count(*) FROM {table} WHERE run_id = 'schedule-fail'")) == 0

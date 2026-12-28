@@ -19,7 +19,7 @@ uv run python -m cableguard.simulator config/sim/example.yaml --seed 7 --speed m
 
 A normal run:
 1. connects to Redpanda and starts listening on `actions`;
-2. registers the run in `scenario_runs` (live services can read it) and `evaluation.run_configs` (scenario, seed and full config; hidden from live services);
+2. registers the run, its hidden config and its public maintenance schedule in one transaction;
 3. sends the events, paced by the clock;
 4. sets `scenario_runs.ended_at`. A run without `ended_at` was interrupted (Ctrl+C, exit code 130) or failed.
 
@@ -41,6 +41,7 @@ Exit codes: 0 done, 1 run error (broker unreachable, run already exists, broken 
 | `das.enabled` | replay recorded acoustic windows from the processed dataset |
 | `ais.enabled` | generate AIS traffic from the recorded vessel labels |
 | `ais.gap_rate`, `ais.duplicate_rate`, `ais.late_rate` | per-report probabilities from 0 to 1, each defaulting to 0 |
+| `maintenance.vessels` | optional list of vessels to authorize during the run |
 
 Unknown keys are errors, so a typo stops the run instead of being ignored.
 
@@ -94,6 +95,34 @@ With seed 42 and all three disruption rates set to zero, the fitted tracks cover
 reports covered the same windows with a mean absolute error of 17.01 m. The fitted score
 measures how closely the tracks reproduce their input labels.
 
+## Maintenance schedule
+
+The simulator writes the complete schedule to `maintenance_schedule` at registration, before
+the first event. A dry run validates the settings without writing to the database. Omit
+`maintenance` or use an empty vessel list for a run with no scheduled work.
+
+```yaml
+maintenance:
+  vessels:
+    - mmsi: 205800001
+      duration_s: 600
+      vessel_name: Cable Surveyor
+      purpose: Inspection
+      x_from_m: 100
+      x_to_m: 800
+```
+
+Each vessel needs a unique nine-digit MMSI and a positive whole number of seconds that fits
+inside the run. The seed and MMSI determine a uniformly chosen whole-second start offset.
+Different vessels may work at the same time. The optional name and purpose allow up to 100
+characters each. Specify both work-area bounds in metres with `0 <= x_from_m < x_to_m <= 2553`,
+or omit both for the full cable. Scheduling a vessel is independent of AIS generation.
+
+The schedule uses simulated UTC. To find authorized vessels at an instant, filter by the
+run ID and `authorized_from <= ts < authorized_to`. The SQLAlchemy predicate
+`MaintenanceSchedule.active_at(run_id, ts)` applies these conditions. Rows remain available
+after the run. A second registration with the same run ID fails without changing the schedule.
+
 ## Reproducibility
 The same scenario file and seed always produce the same events in the same order, at any speed:
 - every random number comes from `RngStreams`: one stream per source, derived from the seed and the source's name, so changing one source never shifts another;
@@ -101,7 +130,7 @@ The same scenario file and seed always produce the same events in the same order
 - the engine sends in order of time, then source position, then each source's own order; the clock only decides *when* to send.
 
 `produced_at` (wall-clock send time) is the only field that differs between two runs; `sequence_fingerprint()` ignores it.
-`SimConfig.fingerprint()` hashes everything that decides which events are produced (not the speed, broker or an explicit run id) and is stored in `evaluation.run_configs`.
+`SimConfig.fingerprint()` includes the event settings and configured maintenance vessels. It excludes speed, broker and explicit run ID and is stored in `evaluation.run_configs`.
 
 The guarantee covers the simulator's output. Once the feedback loop is live, a closed-loop run is only identical if the decision side is too (an LLM usually is not).
 

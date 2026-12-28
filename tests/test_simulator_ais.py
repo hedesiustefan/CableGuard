@@ -15,6 +15,7 @@ from cableguard.simulator.ais_check import evaluate, nearest_distances, reported
 from cableguard.simulator.config import AisConfig, SimConfig
 from cableguard.simulator.geometry import CABLE_LENGTH_M, cable_distance, from_lat_lon, to_lat_lon
 from cableguard.simulator.ids import sequence_fingerprint
+from cableguard.simulator.maintenance import generate_schedule
 from cableguard.simulator.sources import RunContext
 from cableguard.simulator.tracks import fit_tracks
 
@@ -48,6 +49,19 @@ def recording():
 def generate(**rates):
     ctx = RunContext.from_config(scenario(**rates))
     return list(ais_events(ctx, fit_tracks(ctx, recording())))
+
+
+def test_maintenance_does_not_shift_ais_randomness():
+    base = scenario().model_dump()
+    base["run_id"] = "fixed"
+    plain = RunContext.from_config(SimConfig.model_validate(base))
+    base["maintenance"] = {"vessels": [{"mmsi": 205800001, "duration_s": 60}]}
+    scheduled = RunContext.from_config(SimConfig.model_validate(base))
+    assert generate_schedule(scheduled.config)
+    windows = recording()
+    assert sequence_fingerprint(ais_events(plain, fit_tracks(plain, windows))) == sequence_fingerprint(
+        ais_events(scheduled, fit_tracks(scheduled, windows))
+    )
 
 
 @pytest.mark.parametrize("x,y", [(0, 0), (1200, -720), (CABLE_LENGTH_M, 4000), (-300, 400)])
