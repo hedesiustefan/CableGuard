@@ -19,6 +19,7 @@ from pathlib import Path
 from sqlalchemy.exc import SQLAlchemyError
 
 from cableguard.simulator.actions import ActionFilter, ActionInbox, ActionListener
+from cableguard.simulator.ais import AisGenerator
 from cableguard.simulator.clock import SimClock
 from cableguard.simulator.config import ConfigError, SimConfig, load_config
 from cableguard.simulator.das import DasReplayer
@@ -36,7 +37,7 @@ def build_sources(config: SimConfig) -> list[Source]:
     if config.das.enabled:
         sources.append(DasReplayer())
     if config.ais.enabled:
-        raise ConfigError("source 'ais' is enabled, but the AIS generator is not implemented yet (issue #12)")
+        sources.append(AisGenerator())
     return sources
 
 

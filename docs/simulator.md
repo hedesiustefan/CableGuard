@@ -39,7 +39,8 @@ Exit codes: 0 done, 1 run error (broker unreachable, run already exists, broken 
 | `clock.speed` | `1` real time, `10` ten times faster, `max` no waiting |
 | `broker.bootstrap_servers` | optional; default `127.0.0.1:<REDPANDA_KAFKA_PORT>` (not `localhost`, see below) |
 | `das.enabled` | replay recorded acoustic windows from the processed dataset |
-| `ais.enabled` | planned AIS generator (#12); enabling it currently raises a configuration error |
+| `ais.enabled` | generate AIS traffic from the recorded vessel labels |
+| `ais.gap_rate`, `ais.duplicate_rate`, `ais.late_rate` | per-report probabilities from 0 to 1, each defaulting to 0 |
 
 Unknown keys are errors, so a typo stops the run instead of being ignored.
 
@@ -53,6 +54,45 @@ each day's `X.npy` as needed. It sends one `das.window` for each recorded timest
 Both `ts` and `emit_at` use the recorded time. A complete hour has 360 events. If the reading
 at 20 seconds is missing, the events at 0, 10 and 30 seconds keep those times, with no event
 at 20 seconds. A malformed matrix stops the run with the sample index in the error message.
+
+## AIS generation
+
+Set `ais.enabled: true` in a copy of the example. It works alone or with DAS. The generator
+reads the timestamp, distance and vessel metadata from `windows.parquet`. It uses the same
+scenario interval as DAS, with up to 60 seconds of neighboring observations for interpolation.
+
+The virtual cable is a 2,553 m line centered at 51.38° N, 3.18° E, bearing 315°. Local x runs
+along it from the southeast endpoint and positive y points to the right. The dataset gives
+only the nearest distance, so MMSI, side and along-cable movement are simulated. The generator
+starts a new track on a change of ship metadata, a gap over 60 seconds or a distance change
+requiring more than 35 knots. It interpolates positions between observations. At handoffs a
+farther vessel can remain visible without becoming the nearest. Three background vessels stay
+more than 3 km away and farther than the largest distance label in the selected interval.
+
+Underway vessels report every 2–10 seconds. A constant distance for at least 180 seconds
+is modeled as anchoring, with a report every 180 seconds. A gap drops a report. A duplicate
+repeats the same payload and ID. A late report keeps its observation time and delays delivery
+by 1–90 simulated seconds. Reports due at or after the run end are discarded.
+
+### Checking the fit
+
+After `make etl-verify`, run this from the repo root to score all 74,771 windows and regenerate
+the [track plot](ais-tracks.png) for the scenario's recorded hour.
+
+```bash
+uv run python -m cableguard.simulator.ais_check config/sim/example.yaml --plot docs/ais-tracks.png
+```
+
+The acceptance check requires full coverage and a mean absolute error below 50 m for the
+nearest simulated vessel at each recording timestamp. A second score uses only the latest
+report delivered by that timestamp for each vessel. It expires reports after 10 seconds
+underway or 180 seconds at anchor. Its error is calculated over covered windows only.
+This second score includes the effects of reporting intervals, gaps and delays.
+
+With seed 42 and all three disruption rates set to zero, the fitted tracks covered all
+74,771 windows with a mean absolute error of 0.00 m to two decimal places. The delivered
+reports covered the same windows with a mean absolute error of 17.01 m. The fitted score
+measures how closely the tracks reproduce their input labels.
 
 ## Reproducibility
 The same scenario file and seed always produce the same events in the same order, at any speed:
