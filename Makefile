@@ -1,13 +1,15 @@
 -include .env
 export
 
-.PHONY: help install lint format test up down nuke ps psql data etl etl-verify
+.PHONY: help install lint format test smoke smoke-real up down nuke ps psql data etl etl-verify
 
 help:
 	@echo "install  install Python deps (uv) and the pre-commit hooks"
 	@echo "lint     ruff lint + format check"
 	@echo "format   apply ruff fixes and formatting"
 	@echo "test     run the tests"
+	@echo "smoke    run the ten-minute pipeline test with generated data"
+	@echo "smoke-real  run the same test with the local Marlinks-NS dataset"
 	@echo "up       start Redpanda, Console and TimescaleDB, create topics"
 	@echo "down     stop the stack (keeps data)"
 	@echo "nuke     stop the stack and delete its volumes"
@@ -32,6 +34,12 @@ format:
 
 test:
 	uv run pytest -q
+
+smoke: up
+	uv run pytest -q -s tests/smoke.py::test_fixture
+
+smoke-real: up
+	uv run pytest -q -s tests/smoke.py::test_real
 
 up:
 	docker compose up -d --wait redpanda timescaledb console
