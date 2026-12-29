@@ -35,3 +35,26 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run pytest -q
+
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.11"
+          enable-cache: true
+      - run: uv sync --locked
+      - run: make smoke
+        env:
+          PYTEST_ADDOPTS: --junitxml=smoke-results.xml
+      - name: Require a completed smoke test
+        run: |
+          uv run python - <<'PY'
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse("smoke-results.xml").findall(".//testcase")
+          if len(cases) != 1 or cases[0].find("skipped") is not None:
+              raise SystemExit("The fixture smoke test must run and pass")
+          PY

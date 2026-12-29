@@ -134,6 +134,33 @@ The same scenario file and seed always produce the same events in the same order
 
 The guarantee covers the simulator's output. Once the feedback loop is live, a closed-loop run is only identical if the decision side is too (an LLM usually is not).
 
+## Ten-minute smoke test
+
+Run `make smoke` from the repository root with Docker Compose and uv installed.
+The command starts the local services, creates the topics and runs
+[`config/sim/smoke.yaml`](../config/sim/smoke.yaml) at maximum speed. The fixture
+generates 60 DAS windows and 304 AIS reports with seed 42. CI runs this check on
+every pull request and push to main. The hash comparison also runs in `make test`
+without Docker or a dataset download.
+
+Run `make smoke-real` after preparing the [Marlinks-NS dataset](dataset.md) with
+`make etl`. The interval from 14:00 to 14:10 UTC on June 19, 2023 contains
+59 DAS windows and produces 310 AIS reports. One reading is missing, so the
+test checks for a 20-second gap and compares the stored sample IDs, timestamps
+and matrices with the processed dataset.
+
+Both commands use a separate test database, a temporary Parquet archive and a
+fresh consumer group. The test starts at the end of each input partition, sends
+the scenario through Redpanda and waits for ingestion to commit the new offsets.
+It checks both main tables and every archive entry against a dry run with the
+same run ID. Run the test without other producers publishing to the same topics.
+The Compose stack stays running and the broker retains the test messages.
+
+If the test fails, check `make ps` and `docker compose exec redpanda rpk topic list`.
+The consumer needs one DAS partition and three AIS partitions. An ingestion timeout
+reports the remaining offsets and database counts. For a missing real dataset,
+check `CABLEGUARD_DATA_DIR` and run `make etl-verify`.
+
 ## Run ids
 Live services and the LLM agent see the run id, so it must not reveal the scenario.
 The default is an opaque hash of the config, e.g. `run-947ce65ef330`: the same file gives the same id.

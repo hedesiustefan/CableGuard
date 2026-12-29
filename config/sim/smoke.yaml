@@ -1,0 +1,14 @@
+scenario: smoke
+seed: 42
+policy: rules
+clock:
+  start: 2023-06-19T14:00:00Z
+  duration_s: 600
+  speed: max
+das:
+  enabled: true
+ais:
+  enabled: true
+  gap_rate: 0.0
+  duplicate_rate: 0.0
+  late_rate: 0.0
