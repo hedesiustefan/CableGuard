@@ -14,7 +14,7 @@ The large DAS feature matrices are not stored here, only their metadata (they st
 
 ## Users
 - `cableguard` (`POSTGRES_USER`): owner, runs migrations.
-- `cableguard_app` (`APP_DB_USER`): for the live services. Reads and writes every table in `public`, including tables added by later migrations, with these exceptions: cannot change `alembic_version`, cannot see the `evaluation` schema, and cannot update or delete `decisions`, `agent_tool_calls` or `actions` (the audit trail is append-only; only `actions.outcome` can be filled in later). Created by the first migration.
+- `cableguard_app` (`APP_DB_USER`): for the live services. Reads and writes every table in `public`, including tables added by later migrations, with these exceptions: cannot change `alembic_version`, cannot see the `evaluation` schema, cannot update or delete `decisions`, `agent_tool_calls` or `actions` (the audit trail is append-only; only `actions.outcome` can be filled in later), and can only read `model_registry` (registering or activating a model needs the owner, migration 0004). Created by the first migration.
 
 Code connects with `get_engine("app")`, or `get_engine("owner")` for admin work.
 
