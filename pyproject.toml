@@ -24,6 +24,8 @@ dev = [
     "pre-commit>=4",
     "fsspec[http]>=2026.9.0",
     "matplotlib>=3.11.2",
+    "xgboost-cpu>=3.2.0",
+    "scikit-learn>=1.9.1",
 ]
 
 [build-system]
