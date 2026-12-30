@@ -52,3 +52,49 @@ results available locally, run `uv run python -m training.m1.report --cnn ~/Down
 The report checks the folds and class counts for every day, saves the aggregate
 results in `docs/results/m1_cnn.json` and updates the [comparison](../docs/results/m1_baseline.md).
 Keep checkpoints and attention samples in Drive or under `data/`.
+
+## M1 autoencoder
+
+Open the [autoencoder notebook](m1/autoencoder.ipynb) in Colab, select a GPU runtime
+and choose **Run all**. Authorize Drive when prompted. It reads the CNN dataset from
+`MyDrive/CableGuard/processed`, copies it to the runtime disk and verifies the hashes
+before training. If verification fails, restore the processed folder and start a fresh
+runtime. The notebook writes checkpoints and results under `MyDrive/CableGuard/m1-autoencoder`.
+
+Run `uv run python -m training.m1.autoencoder --device cpu --smoke` for a local
+training and validation batch. For a full local run, omit `--smoke`. The output
+defaults to `$CABLEGUARD_DATA_DIR/m1/autoencoder`. Rerun with the same dataset, code,
+settings and runtime to resume from the last completed epoch. Use a new output
+directory if any of these change.
+
+Each fold trains on the eight training days, using only windows with the nearest
+vessel beyond 3 km. The model computes per-band normalization from that subset.
+AdamW uses seed 42, batches of 64 and a learning rate of 0.001. Training selects
+the lowest mean squared reconstruction error on validation background windows
+over at most 20 epochs, stopping after three epochs without improvement.
+
+The score averages squared reconstruction error over the 100 bands of each channel,
+then averages the 13 largest channel errors. Each fold flags errors strictly above
+the 99th percentile of its validation background. The score percentile is the
+percentage of validation background errors at or below the observed error.
+The report compares the distributions and flag rates for background and vessel
+windows on the ten held-out days. A high score alone cannot identify anchor drag.
+
+To score a raw ETL window without a distance label, load a fold's saved model and
+calibration with `Scorer.load(Path("data/m1/autoencoder/scorer-0.pt"))` from
+`training.m1.autoencoder`. Call `scorer.score(window)` with a 247 × 100 log-energy
+matrix or a batch of matrices. The result contains `error`, `percentile` and
+`flagged` arrays. Keep weights and calibration samples outside Git.
+
+The final notebook cell downloads `summary.json` and `anomaly.png`. Run that cell
+alone to retrieve completed results after a disconnect. To verify and publish
+the report locally, run `uv run python -m training.m1.anomaly_report ~/Downloads/summary.json`
+with the autoencoder summary. This checks the source, split, code and counts and
+regenerates the plot, aggregate JSON and Markdown report under `docs/results/`.
+
+The [scenario injector](https://github.com/hedesiustefan/CableGuard/issues/21)
+will enable a separate drag test. Compare each injected window with its original
+using the same held-out model and frozen cutoff. Report the change in score and
+flag rate separately from real-data results. Connecting the CNN and autoencoder
+to live inference follows the [registry](https://github.com/hedesiustefan/CableGuard/issues/19)
+and [online service](https://github.com/hedesiustefan/CableGuard/issues/20).
