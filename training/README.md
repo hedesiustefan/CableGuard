@@ -46,7 +46,8 @@ for each fold. Reuse the same runtime and settings. If the data, code, GPU or pa
 versions change, choose a new output directory. The local CLI defaults to
 `$CABLEGUARD_DATA_DIR/m1/cnn` and accepts `--output` to override it.
 
-When all ten folds finish, the notebook downloads `summary.json`. With the XGBoost
+When all ten folds finish, the notebook downloads `summary.json`. Run the last cell
+alone to retrieve it from Drive after a disconnect. With the XGBoost
 results available locally, run `uv run python -m training.m1.report --cnn ~/Downloads/summary.json`.
 The report checks the folds and class counts for every day, saves the aggregate
 results in `docs/results/m1_cnn.json` and updates the [comparison](../docs/results/m1_baseline.md).

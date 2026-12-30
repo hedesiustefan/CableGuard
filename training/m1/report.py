@@ -96,7 +96,7 @@ def render(results: dict, versions: dict, cnn: dict | None = None) -> str:
         "## Reproduction",
         "",
         "Use [Marlinks-NS v1.0.0](https://doi.org/10.5281/zenodo.15611778) and the "
-        "[dataset setup](../dataset.md). Both models use 500 trees, depth 10, learning rate 0.05, "
+        "[dataset setup](../dataset.md). Both XGBoost models use 500 trees, depth 10, learning rate 0.05, "
         "seed 42 and four CPU threads. The classifier uses binary logistic loss and the regressor uses "
         "squared error. Training uses the original class distribution and all 500 rounds.",
         "",
@@ -112,7 +112,13 @@ def render(results: dict, versions: dict, cnn: dict | None = None) -> str:
     runs = [("Public protocol", published), ("CableGuard ETL", cableguard)]
     if cnn:
         runtime = cnn["run"]["runtime"]
-        lines += ["", "CNN runtime", "", ", ".join(f"{key} {value}" for key, value in runtime.items()) + "."]
+        lines += [
+            "",
+            "The CNN uses the [Colab notebook](../../training/m1/cnn.ipynb). The "
+            "[ten-fold summary](m1_cnn.json) records the selected epochs, validation losses and test counts.",
+            "",
+            ", ".join(f"{key} {value}" for key, value in runtime.items()) + ".",
+        ]
         runs.append(("M1 CNN", cnn["days"]))
     for label, days in runs:
         lines += ["", f"## {label} by test day", "", header]
