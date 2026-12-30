@@ -10,6 +10,8 @@ import numpy as np
 from cableguard.etl.dataset import ProcessedDataset, data_dir, sha256
 from cableguard.etl.download import FILES, H5_NAME, md5sum
 from cableguard.etl.etl import read_index
+from cableguard.inference import features as shared
+from cableguard.inference.features import channel_mean
 
 THRESHOLD_M = 1000
 WINDOW = 5
@@ -46,7 +48,7 @@ def _cableguard(dataset: ProcessedDataset) -> dict[str, np.ndarray]:
     windows = dataset.windows
     bands = np.empty((len(windows), 100), dtype=np.float32)
     for day, rows in windows.groupby("day"):
-        means = dataset.day(day).mean(axis=1)
+        means = channel_mean(dataset.day(day))
         bands[rows.index] = means[rows.row.to_numpy()]
     return {"bands": bands, "distance": windows.distance_m.to_numpy(), "days": windows.day.to_numpy(dtype=str)}
 
@@ -63,7 +65,7 @@ def load_features(protocol: str) -> tuple[Path, dict[str, np.ndarray]]:
     else:
         raise ValueError(f"unknown protocol {protocol}")
     inputs = [(str(path), path.stat().st_size, path.stat().st_mtime_ns) for path in files]
-    identity = [sha256(Path(__file__)), np.__version__, inputs]
+    identity = [sha256(Path(__file__)), sha256(Path(shared.__file__)), np.__version__, inputs]
     key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
     cache = root / "m1" / f"{protocol}-{key}.npz"
     if not cache.exists():

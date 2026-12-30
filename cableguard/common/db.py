@@ -200,6 +200,7 @@ class M1Output(Base):
     channel_end: Mapped[int | None] = mapped_column(SmallInteger)
     anomaly_score: Mapped[float | None] = mapped_column(Float)
     model_id: Mapped[int] = mapped_column(ForeignKey("model_registry.model_id"), nullable=False)
+    latency_ms: Mapped[float | None] = mapped_column(Float)  # broker send to stored, wall clock
 
 
 class M2Score(Base):

@@ -1,7 +1,7 @@
 -include .env
 export
 
-.PHONY: help install lint format test smoke smoke-real up down nuke ps psql data etl etl-verify m1-export models
+.PHONY: help install lint format test smoke smoke-real up down nuke ps psql data etl etl-verify m1-export models m1-online
 
 help:
 	@echo "install  install Python deps (uv) and the pre-commit hooks"
@@ -21,6 +21,7 @@ help:
 	@echo "etl-verify  check the ETL output against the hashes in its manifest"
 	@echo "m1-export   train M1 XGBoost on all days, export to models/ and register it"
 	@echo "models      list registered model versions (* = active)"
+	@echo "m1-online   score das.window with the active M1 model into m1_outputs"
 
 install:
 	uv sync
@@ -75,3 +76,6 @@ m1-export:
 
 models:
 	uv run python -m cableguard.registry list
+
+m1-online:
+	uv run python -m cableguard.inference

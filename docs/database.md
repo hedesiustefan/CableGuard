@@ -78,6 +78,7 @@ erDiagram
         float distance_m
         float anomaly_score
         int model_id FK "NOT NULL"
+        float latency_ms
     }
     m2_scores {
         timestamptz ts PK
