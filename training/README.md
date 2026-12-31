@@ -88,8 +88,8 @@ matrix or a batch of matrices. The result contains `error`, `percentile` and
 
 The final notebook cell downloads `summary.json` and `anomaly.png`. Run that cell
 alone to retrieve completed results after a disconnect. To verify and publish
-the report locally, run `uv run python -m training.m1.anomaly_report ~/Downloads/summary.json`
-with the autoencoder summary. This checks the source, split, code and counts and
+the report locally, run `uv run python -m training.m1.anomaly_report data/m1/autoencoder/summary.json`
+or pass the downloaded autoencoder summary instead. This checks the source, split, code and counts and
 regenerates the plot, aggregate JSON and Markdown report under `docs/results/`.
 
 The [scenario injector](https://github.com/hedesiustefan/CableGuard/issues/21)

@@ -1,4 +1,4 @@
-"""Verify a completed Colab run and publish only aggregate anomaly results."""
+"""Verify a completed local or Colab run and publish only aggregate anomaly results."""
 
 import argparse
 import json
@@ -94,11 +94,11 @@ def plot(totals: dict, path: Path) -> None:
 
 def table(days: dict, totals: dict) -> str:
     lines = [
-        "| Test day | Background flags | Rate | Vessel flags | Rate |",
-        "|---|---:|---:|---:|---:|",
+        "| Test day | Error cutoff | Background flags | Rate | Vessel flags | Rate |",
+        "|---|---:|---:|---:|---:|---:|",
     ]
     for day, row in [*sorted(days.items()), ("Pooled", totals)]:
-        cells = [day]
+        cells = [day, f"{row['cutoff']:.4f}" if "cutoff" in row else "—"]
         for group in ae.GROUPS:
             count, flagged = row[group]["count"], row[group]["flagged"]
             cells += [f"{flagged:,} / {count:,}", f"{100 * flagged / count:.2f}%" if count else "—"]
@@ -116,6 +116,17 @@ def report(dataset: ProcessedDataset, summary: dict, output: Path, *, publish=Fa
     plot(totals, output / "anomaly.png")
     if publish:
         runtime = ", ".join(f"{key} {value}" for key, value in summary["run"]["runtime"].items())
+        notes = []
+        for fold in summary["run"]["folds"]:
+            day = fold["test_day"]
+            row = days[day]
+            if not any(row[group]["flagged"] for group in ae.GROUPS):
+                notes.append(
+                    f"On {day}, no window exceeded the cutoff of {row['cutoff']:.4f} calibrated on "
+                    f"background from {fold['val_day']}. This fold shows how the choice of calibration "
+                    "day can affect sensitivity."
+                )
+        observations = "\n\n".join(notes)
         text = f"""# M1 autoencoder anomaly scores
 
 The autoencoder learns background sound from windows with the nearest vessel beyond 3 km.
@@ -127,6 +138,8 @@ errors across frequency bands.
 ![Distribution of background and vessel anomaly scores](anomaly.png)
 
 {results}
+
+{observations}
 
 The rates describe unusual sound relative to background. Vessel flags alone cannot
 identify anchor drag. The [synthetic drag check](https://github.com/hedesiustefan/CableGuard/issues/21)
