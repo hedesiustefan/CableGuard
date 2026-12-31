@@ -1,44 +1,31 @@
-"""Score DAS windows with the active M1 model and store the results in m1_outputs."""
+"""Score committed, on-time DAS windows with the active M1 model."""
 
 import logging
 import time
+from collections import defaultdict
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event
 
 import numpy as np
 import sqlalchemy as sa
-from kafka import KafkaConsumer
-from kafka.structs import OffsetAndMetadata
 from sqlalchemy.dialects.postgresql import insert
 
 from cableguard import registry
-from cableguard.common.constants import TOPIC_DAS_WINDOW
-from cableguard.common.db import M1Output, ScenarioRun
-from cableguard.common.events import DasWindowEvent, RejectedEvent
+from cableguard.common.db import DasWindow, M1Output
+from cableguard.common.events import DasWindowEvent
+from cableguard.inference import bundle
 from cableguard.inference.features import channel_mean
-from cableguard.ingestion.storage import MAX_LATENESS
-from cableguard.ingestion.validation import validate
+from cableguard.ingestion import archive
 
 log = logging.getLogger(__name__)
-GROUP_ID = "cableguard-m1"
-MODEL_NAME = "m1_xgb"
+MODEL_NAME = bundle.NAME
 RELOAD_EVERY_S = 5.0
+POLL_INTERVAL_S = 0.1
+BATCH_SIZE = 64
 NEAR_CLASS = 0
-
-
-def create_consumer(broker: str, group_id: str = GROUP_ID) -> KafkaConsumer:
-    return KafkaConsumer(
-        TOPIC_DAS_WINDOW,
-        bootstrap_servers=broker,
-        group_id=group_id,
-        enable_auto_commit=False,
-        auto_offset_reset="earliest",
-        max_poll_records=64,
-        client_id="cableguard-m1",
-    )
 
 
 class ActiveModel:
@@ -96,96 +83,152 @@ def predict(model: registry.Loaded, x: np.ndarray) -> tuple[np.ndarray, np.ndarr
     return vessel_prob, distance
 
 
-@dataclass
-class BatchStats:
-    scored: int = 0
-    rejected: int = 0
-    late: int = 0
-    unknown_run: int = 0
-    latencies_ms: list[float] = field(default_factory=list)
+def channel_span(attention: np.ndarray) -> tuple[int, int]:
+    """Shortest inclusive physical span carrying at least half the attention. Break ties to the left."""
+    cumulative = np.r_[0.0, np.cumsum(attention, dtype=np.float64)]
+    ends = np.searchsorted(cumulative, cumulative[:-1] + cumulative[-1] / 2)
+    starts = np.flatnonzero(ends < len(cumulative))
+    right = bundle.CHANNELS[ends[starts] - 1]
+    left = bundle.CHANNELS[starts]
+    shortest = np.argmin(right - left)
+    return int(left[shortest]), int(right[shortest])
 
 
-def score_batch(
-    engine: sa.Engine,
-    model: registry.Loaded,
-    partition: int,
-    records: list[tuple[int, bytes, int]],
-    now_ms: Callable[[], float] = lambda: time.time() * 1000,
-) -> BatchStats:
-    """records: (offset, value, broker timestamp in ms). Replays are idempotent per (run, ts, sample)."""
-    stats = BatchStats()
-    events, sent = [], []
-    for offset, raw, timestamp_ms in records:
-        event = validate(TOPIC_DAS_WINDOW, partition, offset, raw)
-        if isinstance(event, RejectedEvent):
-            stats.rejected += 1
-        elif event.emit_at - event.ts > MAX_LATENESS:
-            stats.late += 1
-        else:
+def pending_windows():
+    written = sa.exists().where(
+        M1Output.run_id == DasWindow.run_id,
+        M1Output.ts == DasWindow.ts,
+        M1Output.das_sample_idx == DasWindow.das_sample_idx,
+    )
+    return sa.select(DasWindow.__table__).where(DasWindow.late.is_(False), ~written)
+
+
+def _supported(model: registry.Loaded):
+    if model.name != bundle.NAME:
+        return sa.true()
+    ranges = []
+    for day in model.models:
+        start = datetime.fromisoformat(day).replace(tzinfo=UTC)
+        ranges.append(sa.and_(DasWindow.ts >= start, DasWindow.ts < start + timedelta(days=1)))
+    return sa.or_(*ranges)
+
+
+def report_skipped(engine: sa.Engine, model: registry.Loaded) -> None:
+    """Surface old rows and unsupported dates without letting them block current work."""
+    missing = sa.or_(DasWindow.parquet_path.is_(None), DasWindow.parquet_row.is_(None))
+    with engine.connect() as conn:
+        count = conn.scalar(pending_windows().where(missing).with_only_columns(sa.func.count()))
+        if count:
+            log.warning("Skipping %d historical windows without complete archive locators", count)
+        unsupported = pending_windows().where(~missing, ~_supported(model))
+        day = sa.cast(sa.func.timezone("UTC", DasWindow.ts), sa.Date)
+        for date, count in conn.execute(unsupported.with_only_columns(day, sa.func.count()).group_by(day)):
+            log.error("No held-out M1 model for %s, skipping %d windows", date, count)
+
+
+def _read_windows(root: Path, rows: list) -> list[DasWindowEvent]:
+    batches = defaultdict(list)
+    for row in rows:
+        batches[row.parquet_path].append(row)
+    events = []
+    for path, batch in batches.items():
+        messages = archive.read_messages(root / path, [row.parquet_row for row in batch])
+        for row, raw in zip(batch, messages, strict=True):
+            event = DasWindowEvent.from_bytes(raw)
+            if (event.event_id, event.run_id, event.ts, event.das_sample_idx) != (
+                row.event_id,
+                row.run_id,
+                row.ts,
+                row.das_sample_idx,
+            ):
+                raise ValueError(f"Archive locator mismatch for {row.event_id}")
             events.append(event)
-            sent.append(timestamp_ms)
-    if not events:
-        return stats
+    return events
+
+
+def _predictions(model: registry.Loaded, events: list[DasWindowEvent]) -> dict:
+    if model.name != bundle.NAME:
+        probabilities, distances = predict(model, features(events))
+        return {
+            event.event_id: {"vessel_prob": float(prob), "distance_m": None if np.isnan(distance) else float(distance)}
+            for event, prob, distance in zip(events, probabilities, distances, strict=True)
+        }
+    groups = defaultdict(list)
+    for event in events:
+        groups[event.ts.astimezone(UTC).date()].append(event)
+    results = {}
+    for batch in groups.values():
+        pair = bundle.for_timestamp(model.models, batch[0].ts)
+        output = pair.predict(np.stack([event.features_array() for event in batch]))
+        for i, event in enumerate(batch):
+            start, end = channel_span(output.attention[i])
+            results[event.event_id] = {
+                "vessel_prob": float(output.vessel_prob[i]),
+                "distance_m": float(output.distance_m[i]),
+                "position_m": float(output.position_m[i]),
+                "channel_start": start,
+                "channel_end": end,
+                "anomaly_score": float(output.anomaly_score[i]),
+            }
+    return results
+
+
+def score_batch(engine: sa.Engine, model: registry.Loaded, root: Path) -> int:
+    """Use committed locators as the queue. An unsuccessful write leaves all rows eligible for retry."""
+    query = (
+        pending_windows()
+        .where(DasWindow.parquet_path.is_not(None), DasWindow.parquet_row.is_not(None), _supported(model))
+        .order_by(DasWindow.received_at, DasWindow.ts, DasWindow.run_id, DasWindow.das_sample_idx)
+        .limit(BATCH_SIZE)
+    )
+    with engine.connect() as conn:
+        rows = conn.execute(query).all()
+    if not rows:
+        return 0
+    predictions = _predictions(model, _read_windows(root, rows))
+    values = []
+    for row in rows:
+        latency = None
+        if row.broker_timestamp_ms is not None:
+            now_ms = sa.extract("epoch", sa.func.clock_timestamp()) * 1000
+            sent_ms = sa.literal(row.broker_timestamp_ms, type_=sa.BigInteger)
+            latency = sa.func.greatest(0, now_ms - sent_ms)
+        values.append(
+            {
+                "run_id": row.run_id,
+                "ts": row.ts,
+                "das_sample_idx": row.das_sample_idx,
+                "model_id": model.model_id,
+                "latency_ms": latency,
+                **predictions[row.event_id],
+            }
+        )
+    statement = insert(M1Output).values(values).on_conflict_do_nothing().returning(M1Output.latency_ms)
     with engine.begin() as conn:
-        runs = {event.run_id for event in events}
-        known = set(conn.scalars(sa.select(ScenarioRun.run_id).where(ScenarioRun.run_id.in_(runs))))
-        keep = [i for i, event in enumerate(events) if event.run_id in known]
-        stats.unknown_run = len(events) - len(keep)
-        if not keep:
-            return stats
-        events, sent = [events[i] for i in keep], [sent[i] for i in keep]
-        vessel_prob, distance = predict(model, features(events))
-        done = now_ms()
-        rows = []
-        for event, sent_ms, prob, dist in zip(events, sent, vessel_prob, distance, strict=True):
-            latency = max(0.0, done - sent_ms)
-            stats.latencies_ms.append(latency)
-            rows.append(
-                {
-                    "run_id": event.run_id,
-                    "ts": event.ts,
-                    "das_sample_idx": event.das_sample_idx,
-                    "vessel_prob": float(prob),
-                    "distance_m": None if np.isnan(dist) else float(dist),
-                    "model_id": model.model_id,
-                    "latency_ms": latency,
-                }
-            )
-        conn.execute(insert(M1Output).values(rows).on_conflict_do_nothing())
-    stats.scored = len(rows)
-    return stats
+        latencies = conn.scalars(statement).all()
+    measured = [ms for ms in latencies if ms is not None]
+    if measured:
+        log.info(
+            "model=%s windows=%d latency_ms_p50=%.0f latency_ms_p95=%.0f latency_ms_max=%.0f",
+            model.version,
+            len(latencies),
+            np.median(measured),
+            np.percentile(measured, 95),
+            max(measured),
+        )
+    return len(latencies)
 
 
-def consume(consumer: KafkaConsumer, engine: sa.Engine, model: ActiveModel, stop: Event) -> None:
-    """Commit an offset only after its outputs are stored; a failed batch is retried from the last commit."""
+def consume(engine: sa.Engine, model: ActiveModel, root: Path, stop: Event) -> None:
+    checked = None
     while not stop.is_set():
-        batches = consumer.poll(timeout_ms=500)
-        for partition, records in batches.items():
-            if stop.is_set():
-                return
-            if not records:
-                continue
-            started = time.monotonic()
+        try:
             loaded = model.get()
-            stats = score_batch(
-                engine, loaded, partition.partition, [(r.offset, r.value or b"", r.timestamp) for r in records]
-            )
-            next_offset = records[-1].offset + 1
-            consumer.commit({partition: OffsetAndMetadata(next_offset, "", -1)})
-            highwater = consumer.highwater(partition)
-            lag = max(0, highwater - next_offset) if highwater is not None else None
-            latency = np.array(stats.latencies_ms) if stats.latencies_ms else np.array([np.nan])
-            log.info(
-                "model=%s windows=%d windows/s=%.1f latency_ms_p50=%.0f latency_ms_p95=%.0f latency_ms_max=%.0f "
-                "lag_offsets=%s late=%d rejected=%d unknown_run=%d",
-                loaded.version,
-                stats.scored,
-                len(records) / max(time.monotonic() - started, 1e-6),
-                np.median(latency),
-                np.percentile(latency, 95),
-                latency.max(),
-                lag,
-                stats.late,
-                stats.rejected,
-                stats.unknown_run,
-            )
+            if checked != loaded.model_id:
+                report_skipped(engine, loaded)
+                checked = loaded.model_id
+            if not score_batch(engine, loaded, root):
+                stop.wait(POLL_INTERVAL_S)
+        except (sa.exc.OperationalError, sa.exc.TimeoutError, OSError) as exc:
+            log.warning("M1 batch unavailable, retrying pending windows: %s", exc)
+            stop.wait(1)

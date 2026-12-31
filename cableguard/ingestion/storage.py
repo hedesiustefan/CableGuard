@@ -57,7 +57,12 @@ def _update_vessel(conn: sa.Connection, event: AisPositionEvent) -> None:
 
 
 def _insert_event(
-    conn: sa.Connection, event: DasWindowEvent | AisPositionEvent, path: str, row: int, late: bool
+    conn: sa.Connection,
+    event: DasWindowEvent | AisPositionEvent,
+    path: str,
+    row: int,
+    late: bool,
+    broker_timestamp_ms: int | None,
 ) -> bool:
     locator = {"parquet_path": path, "parquet_row": row}
     claim = insert(IngestedEvent).values(
@@ -68,7 +73,7 @@ def _insert_event(
 
     fields = event.model_dump(exclude={"features", "schema_version", "produced_at"})
     if isinstance(event, DasWindowEvent):
-        statement = insert(DasWindow).values(**fields, late=late, **locator)
+        statement = insert(DasWindow).values(**fields, late=late, broker_timestamp_ms=broker_timestamp_ms, **locator)
     else:
         statement = insert(AisPosition).values(**fields, late=late)
     if conn.scalar(statement.on_conflict_do_nothing().returning(statement.table.c.event_id)) is None:
@@ -81,7 +86,13 @@ def _insert_event(
 
 
 def store_batch(
-    engine: sa.Engine, root: Path, topic: str, partition: int, records: list[tuple[int, bytes]]
+    engine: sa.Engine,
+    root: Path,
+    topic: str,
+    partition: int,
+    records: list[tuple[int, bytes]],
+    *,
+    broker_timestamps: dict[int, int | None] | None = None,
 ) -> BatchResult:
     """Store a single partition's records in offset order, then return rejections for publication."""
     result = BatchResult()
@@ -111,7 +122,10 @@ def store_batch(
 
             delay = event.emit_at - event.ts
             late = delay > MAX_LATENESS
-            if not _insert_event(conn, event, path.as_posix(), len(accepted), late):
+            sent = broker_timestamps.get(offset) if broker_timestamps else None
+            if not _insert_event(
+                conn, event, path.as_posix(), len(accepted), late, sent if sent and sent > 0 else None
+            ):
                 result.duplicates += 1
                 continue
             accepted.append((event, offset, raw))

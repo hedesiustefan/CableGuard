@@ -9,12 +9,13 @@ import numpy as np
 import pytest
 import sqlalchemy as sa
 import xgboost as xgb
-from kafka.structs import TopicPartition
 
 from cableguard import registry
 from cableguard.common.db import M1Output, ScenarioRun, get_engine
 from cableguard.common.events import DasWindowEvent
 from cableguard.inference import m1
+from cableguard.ingestion import archive
+from cableguard.ingestion.storage import store_batch
 from training.m1.features import channel_mean
 
 TS = datetime(2023, 6, 19, 14, 0, tzinfo=UTC)
@@ -97,24 +98,34 @@ def _rows(engine, run_id):
 
 
 def test_scores_valid_windows_once(stack):
-    model = m1.ActiveModel(stack.app, stack.name, stack.root).get()
+    model = registry.load_active(stack.app, stack.name, stack.root)
+    first = _das(stack.run_id, 0, NEAR)
+    duplicate = _das(stack.run_id, 5, FAR).model_copy(update={"event_id": first.event_id})
     records = [
-        (0, _das(stack.run_id, 0, NEAR).to_bytes(), 1_000),
-        (1, _das(stack.run_id, 1, FAR).to_bytes(), 1_000),
-        (2, _das(stack.run_id, 2, NEAR, delay_s=61).to_bytes(), 1_000),
-        (3, b"not json", 1_000),
-        (4, _das("unknown-run", 3, NEAR).to_bytes(), 1_000),
+        (0, first.to_bytes()),
+        (1, _das(stack.run_id, 1, FAR, delay_s=60).to_bytes()),
+        (2, _das(stack.run_id, 2, NEAR, delay_s=61).to_bytes()),
+        (3, b"not json"),
+        (4, _das("unknown-run", 3, NEAR).to_bytes()),
+        (5, duplicate.to_bytes()),
     ]
-    stats = m1.score_batch(stack.app, model, 0, records, now_ms=lambda: 1_250.0)
-    assert (stats.scored, stats.late, stats.rejected, stats.unknown_run) == (2, 1, 1, 1)
+    assert m1.score_batch(stack.app, model, stack.root) == 0
+    sent = int(time.time() * 1000) - 250
+    result = store_batch(stack.app, stack.root, "das.window", 0, records, broker_timestamps={0: sent})
+    assert (result.accepted, result.duplicates, result.late, len(result.rejected)) == (3, 1, 1, 2)
+    assert m1.score_batch(stack.app, model, stack.root) == 2
     rows = _rows(stack.app, stack.run_id)
     assert [r.das_sample_idx for r in rows] == [0, 1]
     assert rows[0].vessel_prob > 0.5 > rows[1].vessel_prob
     assert rows[0].distance_m is not None and rows[1].distance_m is None
-    assert {r.model_id for r in rows} == {stack.first} and {r.latency_ms for r in rows} == {250.0}
+    assert {r.model_id for r in rows} == {stack.first}
+    assert rows[0].latency_ms >= 250 and rows[1].latency_ms is None
 
-    m1.score_batch(stack.app, model, 0, records[:2])
-    assert len(_rows(stack.app, stack.run_id)) == 2
+    # A restart or broker replay must preserve the first accepted event and its model.
+    store_batch(stack.app, stack.root, "das.window", 0, records[:2])
+    restarted = registry.load_active(stack.app, stack.name, stack.root)
+    assert m1.score_batch(stack.app, restarted, stack.root) == 0
+    assert _rows(stack.app, stack.run_id) == rows
 
 
 def test_hot_reload_after_activation(stack):
@@ -150,39 +161,44 @@ def test_no_active_model_fails_at_start(migrated):
         m1.ActiveModel(owner, "never-registered")
 
 
-class _StopAfterCommit(Event):
-    def __init__(self, consumer):
-        super().__init__()
-        self.consumer = consumer
-
-    def is_set(self):
-        return self.consumer.commit.called
-
-
-def test_consume_commits_after_storing(stack):
+def test_retry_after_archive_and_database_failures(stack, monkeypatch):
     model = m1.ActiveModel(stack.app, stack.name, stack.root)
-    partition = TopicPartition("das.window", 0)
-    records = [SimpleNamespace(offset=o, value=_das(stack.run_id, o, NEAR).to_bytes(), timestamp=0) for o in (7, 8)]
-    consumer = Mock()
-    consumer.highwater.return_value = 9
-    consumer.poll.return_value = {partition: records}
-    m1.consume(consumer, stack.app, model, _StopAfterCommit(consumer))
-    (committed,) = consumer.commit.call_args.args
-    assert committed[partition].offset == 9
-    assert len(_rows(stack.app, stack.run_id)) == 2
+    records = [(0, _das(stack.run_id, 0, NEAR).to_bytes())]
+    store_batch(stack.app, stack.root, "das.window", 0, records)
+    read = archive.read_messages
+    attempts = 0
+
+    def flaky_read(*args):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise OSError("temporarily unavailable")
+        if attempts == 2:
+            raise sa.exc.OperationalError("query", {}, Exception())
+        return read(*args)
+
+    monkeypatch.setattr(archive, "read_messages", flaky_read)
+    stop = Event()
+    waits = []
+
+    def wait(seconds):
+        waits.append(seconds)
+        if seconds == m1.POLL_INTERVAL_S or len(waits) > 3:
+            stop.set()
+
+    monkeypatch.setattr(stop, "wait", wait)
+    m1.consume(stack.app, model, stack.root, stop)
+    model.close()
+    assert waits == [1, 1, m1.POLL_INTERVAL_S]
+    assert attempts == 3 and len(_rows(stack.app, stack.run_id)) == 1
 
 
-def test_failed_store_leaves_the_offset_uncommitted(stack, monkeypatch):
-    model = m1.ActiveModel(stack.app, stack.name, stack.root)
-    partition = TopicPartition("das.window", 0)
-    consumer = Mock()
-    consumer.poll.return_value = {
-        partition: [SimpleNamespace(offset=0, value=_das(stack.run_id, 0, NEAR).to_bytes(), timestamp=0)]
-    }
-    monkeypatch.setattr(m1, "score_batch", Mock(side_effect=sa.exc.OperationalError("x", {}, Exception())))
-    with pytest.raises(sa.exc.OperationalError):
-        m1.consume(consumer, stack.app, model, Event())
-    consumer.commit.assert_not_called()
+def test_channel_span_uses_original_channel_numbers():
+    weights = np.zeros(247)
+    weights[[58, 59, 120, 122]] = 0.25
+    assert m1.channel_span(weights) == (123, 125)
+    weights[59] = 0.75
+    assert m1.channel_span(weights) == (62, 62)
 
 
 def test_scoring_keeps_up_with_ten_times_replay(stack):
@@ -192,9 +208,10 @@ def test_scoring_keeps_up_with_ten_times_replay(stack):
         "classifier": xgb.XGBClassifier(n_estimators=500, max_depth=10, n_jobs=2).fit(x, (x[:, 0] > -12).astype(int)),
         "regressor": xgb.XGBRegressor(n_estimators=500, max_depth=10, n_jobs=2).fit(x, x[:, 1] * 100),
     }
-    model = SimpleNamespace(model_id=stack.first, models=models)
-    records = [(i, _das(stack.run_id, 100 + i, -12.0 + i % 3).to_bytes(), 0) for i in range(64)]
+    model = SimpleNamespace(name=stack.name, version="v1", model_id=stack.first, models=models)
+    records = [(i, _das(stack.run_id, 100 + i, -12.0 + i % 3).to_bytes()) for i in range(64)]
+    store_batch(stack.app, stack.root, "das.window", 0, records)
     started = time.monotonic()
-    m1.score_batch(stack.app, model, 0, records)
+    assert m1.score_batch(stack.app, model, stack.root) == len(records)
     per_window_s = (time.monotonic() - started) / len(records)
     assert per_window_s < 1.0

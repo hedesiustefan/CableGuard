@@ -148,6 +148,7 @@ class DasWindow(Base):
     # Simulated time the window was sent (events.SimulatedEvent.emit_at). `late` is decided in
     # simulated time, so a replay gives the same result at any speed.
     emit_at: Mapped[datetime] = _ts(nullable=False)
+    broker_timestamp_ms: Mapped[int | None] = mapped_column(BigInteger)
     received_at: Mapped[datetime] = _received_at()
     late: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
     parquet_path: Mapped[str | None] = mapped_column(Text)

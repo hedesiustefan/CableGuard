@@ -21,7 +21,7 @@ help:
 	@echo "etl-verify  check the ETL output against the hashes in its manifest"
 	@echo "m1-export   train M1 XGBoost on all days, export to models/ and register it"
 	@echo "models      list registered model versions (* = active)"
-	@echo "m1-online   score das.window with the active M1 model into m1_outputs"
+	@echo "m1-online   score committed DAS windows with the active M1 bundle"
 
 install:
 	uv sync

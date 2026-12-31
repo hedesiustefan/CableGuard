@@ -42,7 +42,12 @@ def write_batch(path: Path, rows: list[tuple[DasWindowEvent | AisPositionEvent, 
 
 def read_message(path: Path, row: int) -> bytes:
     """Read the exact wire message at a committed archive locator."""
+    return read_messages(path, [row])[0]
+
+
+def read_messages(path: Path, rows: list[int]) -> list[bytes]:
+    """Read the raw column once for all selected rows from the same immutable batch."""
     raw = pq.read_table(path, columns=["raw"])["raw"]
-    if not 0 <= row < len(raw):
-        raise IndexError(f"archive row {row} outside {path}")
-    return raw[row].as_py()
+    if any(not 0 <= row < len(raw) for row in rows):
+        raise IndexError(f"archive row outside {path}")
+    return [raw[row].as_py() for row in rows]

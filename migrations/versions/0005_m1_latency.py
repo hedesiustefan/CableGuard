@@ -14,8 +14,10 @@ depends_on = None
 
 
 def upgrade() -> None:
+    op.add_column("das_windows", sa.Column("broker_timestamp_ms", sa.BigInteger(), nullable=True))
     op.add_column("m1_outputs", sa.Column("latency_ms", sa.Float(), nullable=True))
 
 
 def downgrade() -> None:
     op.drop_column("m1_outputs", "latency_ms")
+    op.drop_column("das_windows", "broker_timestamp_ms")
