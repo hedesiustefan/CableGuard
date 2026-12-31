@@ -42,7 +42,14 @@ def consume(consumer: KafkaConsumer, engine: sa.Engine, root: Path, rejected: Si
             if not records:
                 continue
             result = store_batch(
-                engine, root, partition.topic, partition.partition, [(r.offset, r.value or b"") for r in records]
+                engine,
+                root,
+                partition.topic,
+                partition.partition,
+                [(r.offset, r.value or b"") for r in records],
+                broker_timestamps={r.offset: r.timestamp for r in records}
+                if partition.topic == TOPIC_DAS_WINDOW
+                else None,
             )
             for event in result.rejected:
                 rejected.send(event)
