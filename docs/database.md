@@ -54,6 +54,7 @@ erDiagram
         timestamptz ts PK
         int das_sample_idx PK
         timestamptz emit_at
+        bigint broker_timestamp_ms
         uuid event_id
         bool late
         text parquet_path
@@ -76,8 +77,12 @@ erDiagram
         int das_sample_idx PK
         float vessel_prob
         float distance_m
+        float position_m
+        smallint channel_start
+        smallint channel_end
         float anomaly_score
         int model_id FK "NOT NULL"
+        float latency_ms
     }
     m2_scores {
         timestamptz ts PK
