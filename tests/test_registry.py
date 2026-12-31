@@ -9,7 +9,7 @@ from cableguard import registry
 
 def _models():
     rng = np.random.default_rng(0)
-    x = rng.normal(size=(40, 3))
+    x = rng.normal(size=(40, 100))
     classifier = xgb.XGBClassifier(n_estimators=3, max_depth=2).fit(x, (x[:, 0] > 0).astype(int))
     regressor = xgb.XGBRegressor(n_estimators=3, max_depth=2).fit(x, x[:, 1] * 100)
     return x, {"classifier": classifier, "regressor": regressor}
@@ -134,6 +134,29 @@ def test_activate_refuses_a_broken_folder(migrated, tmp_path):
     with pytest.raises(ValueError):
         registry.activate(engine, "broken", "v2", tmp_path)
     assert registry.active_id(engine, "broken") == good
+
+
+def test_missing_regressor_keeps_current_version(migrated, tmp_path):
+    _, engine = migrated
+    name = "incomplete"
+    good = registry.register(engine, _export(tmp_path, name, "v1"), tmp_path)
+    registry.activate(engine, name, "v1", tmp_path)
+    path = _export(tmp_path, name, "v2")
+    registry.register(engine, path, tmp_path)
+    card = registry.read_card(path)
+    del card["artifacts"]["regressor"]
+    (path / registry.CARD).write_text(json.dumps(card))
+    with pytest.raises(ValueError, match="classifier and regressor"):
+        registry.activate(engine, name, "v2", tmp_path)
+    assert registry.active_id(engine, name) == good
+
+
+def test_wrong_feature_count_cannot_be_published(tmp_path):
+    _, models = _models()
+    models["regressor"].fit(np.ones((8, 3)), np.arange(8))
+    with pytest.raises(ValueError, match="Incompatible"):
+        registry.export("m1_xgb", "v1", models, {}, tmp_path)
+    assert not (tmp_path / "m1_xgb/v1").exists()
 
 
 def test_app_user_reads_but_cannot_activate(migrated, tmp_path):

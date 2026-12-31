@@ -7,17 +7,23 @@ python -m cableguard.registry activate <name> <version>
 import argparse
 import json
 import os
-import shutil
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
+import numpy as np
 import sqlalchemy as sa
 import xgboost as xgb
+from onnxruntime.capi import onnxruntime_pybind11_state as ort_errors
 
+from cableguard.common.constants import FEATURE_BANDS
 from cableguard.common.db import ModelRegistry, get_engine
 from cableguard.etl.dataset import sha256
+from cableguard.inference import bundle
 
 CARD = "card.json"
 LOADERS = {"xgb_classifier": xgb.XGBClassifier, "xgb_regressor": xgb.XGBRegressor}
@@ -36,59 +42,129 @@ class Loaded:
     models: dict[str, Any]
 
 
-def export(name: str, version: str, models: dict[str, Any], card: dict[str, Any], root: Path | None = None) -> Path:
+def _component(value: str) -> str:
+    if not isinstance(value, str) or not value or value in {".", ".."} or "/" in value or "\\" in value:
+        raise ValueError(f"Invalid model path component {value!r}")
+    return value
+
+
+def _artifact(file: Path) -> dict:
+    kinds = {".json": f"xgb_{file.stem}", ".onnx": "onnx", ".npy": "calibration"}
+    return {"file": file.name, "kind": kinds[file.suffix], "sha256": sha256(file)}
+
+
+@contextmanager
+def publish(name: str, version: str, card: dict, root: Path | None = None) -> Iterator[Path]:
+    """Stage a whole version, validate it and publish it with one rename."""
     root = root or models_dir()
-    target = root / name / version
+    target = root / _component(name) / _component(version)
     if target.exists():
         raise FileExistsError(f"{target} already exists; use a new version")
-    tmp = target.with_name(f"{version}.tmp")
-    shutil.rmtree(tmp, ignore_errors=True)
-    tmp.mkdir(parents=True)
-    artifacts = {}
-    for role, model in models.items():
-        kind = next((k for k, cls in LOADERS.items() if type(model) is cls), None)
-        if kind is None:
-            raise TypeError(f"no export format for {type(model).__name__}")
-        file = f"{role}.json"
-        model.save_model(tmp / file)
-        artifacts[role] = {"file": file, "kind": kind, "sha256": sha256(tmp / file)}
-    full = {"name": name, "version": version, "exported_at": datetime.now(UTC).isoformat(), **card}
-    full["artifacts"] = artifacts
-    (tmp / CARD).write_text(json.dumps(full, indent=2, sort_keys=True) + "\n")
-    tmp.rename(target)
-    return target
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=target.parent) as tmp:
+        staged = Path(tmp) / version
+        staged.mkdir()
+        yield staged
+        full = {**card, "name": name, "version": version, "exported_at": datetime.now(UTC).isoformat()}
+        full["artifacts"] = {file.stem: _artifact(file) for file in staged.iterdir()}
+        (staged / CARD).write_text(json.dumps(full, indent=2, sort_keys=True, allow_nan=False) + "\n")
+        load_dir(staged)
+        staged.rename(target)
+
+
+def export(name: str, version: str, models: dict[str, Any], card: dict[str, Any], root: Path | None = None) -> Path:
+    with publish(name, version, card, root) as staged:
+        for role, model in models.items():
+            if type(model) not in LOADERS.values():
+                raise TypeError(f"no export format for {type(model).__name__}")
+            if type(model) is not LOADERS.get(f"xgb_{role}"):
+                raise ValueError(f"Wrong model for {role}")
+            model.save_model(staged / f"{role}.json")
+    return (root or models_dir()) / name / version
 
 
 def read_card(path: Path) -> dict[str, Any]:
     return json.loads((path / CARD).read_text())
 
 
-def verify(path: Path) -> list[str]:
+def verify(path: Path, card: dict | None = None) -> list[str]:
     if not (path / CARD).exists():
         return [str(path / CARD)]
     bad = []
-    for spec in read_card(path)["artifacts"].values():
-        file = path / spec["file"]
-        if not file.exists() or sha256(file) != spec["sha256"]:
+    if card is None:
+        card = read_card(path)
+    for spec in card["artifacts"].values():
+        file = path / _component(spec["file"])
+        if file.is_symlink() or not file.is_file() or sha256(file) != spec["sha256"]:
             bad.append(str(file))
     return bad
 
 
-def load_dir(path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
-    if bad := verify(path):
-        raise ValueError(f"missing or changed model files: {bad}")
-    card = read_card(path)
+def _load_xgb(path: Path, card: dict) -> dict:
+    if card["artifacts"].keys() != {"classifier", "regressor"}:
+        raise ValueError("Expected both classifier and regressor")
     models = {}
     for role, spec in card["artifacts"].items():
+        if spec["kind"] != f"xgb_{role}" or spec["file"] != f"{role}.json":
+            raise ValueError(f"Invalid {role} artifact")
         model = LOADERS[spec["kind"]]()
         model.load_model(path / spec["file"])
         models[role] = model
-    return card, models
+    classifier, regressor = models["classifier"], models["regressor"]
+    width = classifier.n_features_in_
+    if (
+        width != regressor.n_features_in_
+        or (card["name"] == "m1_xgb" and width != FEATURE_BANDS)
+        or not np.array_equal(classifier.classes_, [0, 1])
+        or classifier.objective != "binary:logistic"
+        or regressor.objective != "reg:squarederror"
+    ):
+        raise ValueError("Incompatible XGBoost models")
+    sample = np.zeros((2, width), dtype=np.float32)
+    prob, distance = classifier.predict_proba(sample), regressor.predict(sample)
+    if (
+        prob.shape != (2, 2)
+        or not np.isfinite(prob).all()
+        or np.any((prob < 0) | (prob > 1))
+        or not np.allclose(prob.sum(axis=1), 1)
+        or distance.shape != (2,)
+        or not np.isfinite(distance).all()
+    ):
+        raise ValueError("Invalid XGBoost prediction")
+    return models
+
+
+def load_dir(path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+    try:
+        card = read_card(path)
+        if bad := verify(path, card):
+            raise ValueError(f"missing or changed model files: {bad}")
+        if card["name"] == bundle.NAME:
+            for role, spec in card["artifacts"].items():
+                kind, ext = ("calibration", "npy") if role.endswith("-reference") else ("onnx", "onnx")
+                if spec["file"] != f"{role}.{ext}" or spec["kind"] != kind:
+                    raise ValueError(f"Invalid bundle artifact {role}")
+            return card, bundle.load(path, card)
+        return card, _load_xgb(path, card)
+    except (
+        KeyError,
+        TypeError,
+        AttributeError,
+        IndexError,
+        xgb.core.XGBoostError,
+        ort_errors.Fail,
+        ort_errors.InvalidArgument,
+        ort_errors.InvalidGraph,
+        ort_errors.InvalidProtobuf,
+        ort_errors.RuntimeException,
+        ort_errors.NotImplemented,
+    ) as exc:
+        raise ValueError(f"Invalid model in {path}: {exc}") from exc
 
 
 def register(engine: sa.Engine, path: Path, root: Path | None = None) -> int:
     root = root or models_dir()
-    card = read_card(path)
+    card, _ = load_dir(path)
     row = {
         "name": card["name"],
         "version": card["version"],
@@ -134,7 +210,7 @@ def load_active(engine: sa.Engine, name: str, root: Path | None = None) -> Loade
     if row is None:
         raise LookupError(f"no active version of {name}")
     card, models = load_dir((root or models_dir()) / row.path)
-    if card["version"] != row.version:
+    if card["name"] != name or card["version"] != row.version:
         raise ValueError(f"{row.path} holds version {card['version']}, registry says {row.version}")
     return Loaded(row.model_id, row.name, row.version, card, models)
 
