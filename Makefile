@@ -1,7 +1,7 @@
 -include .env
 export
 
-.PHONY: help install lint format test smoke smoke-real up down nuke ps psql data etl etl-verify
+.PHONY: help install lint format test smoke smoke-real up down nuke ps psql data etl etl-verify m1-export models
 
 help:
 	@echo "install  install Python deps (uv) and the pre-commit hooks"
@@ -19,6 +19,8 @@ help:
 	@echo "data     download the Marlinks-NS dataset and check its MD5"
 	@echo "etl      HDF5 -> per-day log-energy shards, folds and normalisation stats"
 	@echo "etl-verify  check the ETL output against the hashes in its manifest"
+	@echo "m1-export   train M1 XGBoost on all days, export to models/ and register it"
+	@echo "models      list registered model versions (* = active)"
 
 install:
 	uv sync
@@ -67,3 +69,9 @@ etl:
 
 etl-verify:
 	uv run python -m cableguard.etl.etl --verify
+
+m1-export:
+	uv run python -m training.m1.export
+
+models:
+	uv run python -m cableguard.registry list

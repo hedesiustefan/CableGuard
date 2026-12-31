@@ -9,12 +9,14 @@ dependencies = [
     "h5py>=3.16.0",
     "kafka-python>=2.2",
     "numpy>=2.4.6",
+    "onnxruntime>=1.32.0",
     "pandas>=3.1.2",
     "psycopg[binary]>=3.2",
     "pyarrow>=26.0.1",
     "pydantic>=2.7",
     "pyyaml>=6.0",
     "sqlalchemy>=2.0",
+    "xgboost-cpu>=3.2.0",
 ]
 
 [dependency-groups]
@@ -24,9 +26,10 @@ dev = [
     "pre-commit>=4",
     "fsspec[http]>=2026.9.0",
     "matplotlib>=3.11.2",
-    "xgboost-cpu>=3.2.0",
     "scikit-learn>=1.9.1",
     "torch>=2.16.0",
+    "onnx>=1.24.0",
+    "onnxscript>=0.7.2",
 ]
 
 [build-system]

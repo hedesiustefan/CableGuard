@@ -13,6 +13,13 @@ only after all ten days are complete for both tasks and protocols.
 Use `--protocol cableguard --fold 0` on the training command for a single-day timing check.
 Use `--protocol published` to run only the public reproduction.
 
+## Exporting the XGBoost baseline
+
+`uv run python -m training.m1.export` reuses (or computes) the CableGuard-protocol CV results for
+the model card, trains the same settings on all ten days, writes `models/m1_xgb/<version>/` and
+registers it. Add `--activate` to make it the version inference uses, or `--no-register` to skip
+the database. See [models/README.md](../models/README.md).
+
 ## M1 CNN
 
 Run `uv run python -m training.m1.cnn --device cpu --smoke` from the repository root
@@ -98,3 +105,22 @@ using the same held-out model and frozen cutoff. Report the change in score and
 flag rate separately from real-data results. Connecting the CNN and autoencoder
 to live inference follows the [registry](https://github.com/hedesiustefan/CableGuard/issues/19)
 and [online service](https://github.com/hedesiustefan/CableGuard/issues/20).
+
+## Exporting the paired M1 models
+
+Use the [CNN download notebook](m1/download_cnn.ipynb) with the Google account that
+trained the CNN. It only needs a CPU runtime. Select **Run all** and authorize Drive.
+Extract `m1-cnn.zip` into `data/m1/cnn` with the original file timestamps. The
+directory should contain `summary.json` and ten pairs of `fold-N.pt` and `fold-N.json`.
+The autoencoder directory also needs the ten `scorer-N.pt` files.
+
+```bash
+uv sync --locked
+uv run python -m training.m1.export_bundle --version v1 --no-register
+```
+
+The exporter checks the dataset and matching runs against the published summaries.
+It exports the best weights with each network's own normalization, then compares
+ONNX and PyTorch on up to 64 held-out windows per day. The card records the training
+completion times from the summary files, code and checkpoint hashes, metrics and
+calibration details. See [model registration](../models/README.md) for activation.

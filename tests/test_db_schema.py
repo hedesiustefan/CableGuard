@@ -136,6 +136,12 @@ def test_one_action_per_decision(migrated):
         pytest.param("DELETE FROM agent_tool_calls", id="delete-tool-calls"),
         pytest.param("UPDATE actions SET action = 'log'", id="rewrite-action"),
         pytest.param("UPDATE alembic_version SET version_num = 'x'", id="change-migration-state"),
+        pytest.param("UPDATE model_registry SET active = true", id="activate-model"),
+        pytest.param(
+            "INSERT INTO model_registry (name, version, path) VALUES ('m1_xgb', 'x', 'm1_xgb/x')",
+            id="register-model",
+        ),
+        pytest.param("DELETE FROM model_registry", id="delete-model"),
         pytest.param(
             "WITH r AS (INSERT INTO scenario_runs (run_id, policy) VALUES ('check-status', 'rules') RETURNING run_id) "
             "INSERT INTO contacts (run_id, first_seen, last_seen, status) "
